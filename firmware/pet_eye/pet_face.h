@@ -15,10 +15,28 @@
 // ---------------- 画布 ----------------
 #define SCR_W 160
 #define SCR_H 128
-#define PX    4              // 一格 = 4px，和网页版一致。2026-11-14 22:35 曾试 2px（更细腻但眼睛缩一半），已回退
-#define EYE_CL 14.0f         // 左眼中心（格）
-#define EYE_CR 26.0f
-#define EYE_CY 16.0f
+
+/* 2026-12-06：PX 从编译期常量改成变量，为了聊天时把眼睛整体缩到左上角
+   （2.0 电视头那套效果）。所有绘制都是"格坐标 × PX"，PX 一变整体就缩放，
+   眨眼 / 视线 / 呼吸的形状逻辑一行都不用动。
+   大眼 4px/格（原值），聊天小眼 3px/格。 */
+static int  g_px = 4;
+#define PX (g_px)
+
+/* 缩小时眼睛会往左上"缩走"（格坐标 × 更小的 PX → 屏幕位置离原点更近）。
+   用"像素偏移折成格"补回来：g_eyeOxG = 目标像素X / px − 20。
+   20 格 = 左眼 14 与右眼 26 的中点。 */
+static float g_eyeOxG = 0.0f;   // 水平补偿（格）
+static float g_eyeOyG = 0.0f;   // 竖直补偿（格）
+
+/* 视线幅度衰减：1=正常，0=几乎不动。
+   聊天把眼睛缩到左上角时，由 pet_eye.ino 的 animZoomTick 压到 0.15，
+   否则小眼会在大幅度巡视/瞟东西时在角落里来回跳。2.0 同款机制。 */
+static float g_gazeDamp = 1.0f;
+
+#define EYE_CL (14.0f + g_eyeOxG)   // 左眼中心（格）
+#define EYE_CR (26.0f + g_eyeOxG)
+#define EYE_CY (16.0f + g_eyeOyG)
 #define MAX_HEART 12
 
 // ---------------- 配置 ----------------
@@ -560,7 +578,7 @@ static void drawHearts(TFT_eSprite& g, float fade) {
                         ((c0 >> 5) & 63) / 63.0f * k,
                         (c0 & 31) / 31.0f * k);
 
-    int u = p.unit;
+    int u = max(1, (int)lroundf(p.unit * PX / 4.0f));   // 跟 PX 等比缩，缩眼时爱心才不会比眼睛还大
     for (int r = 0; r < 7; r++) {
       uint8_t bits = HEART_BITS[r];
       for (int q = 0; q < 7; q++)
@@ -594,7 +612,10 @@ static void drawZzz(TFT_eSprite& g, float ddx, float ddy, const LiveMood& sh) {
     if (gy < 0) continue;
     int ox = (int)lroundf(gx * PX), oy = (int)lroundf(gy * PX);   // 1px 精度，飘起来才连
     uint16_t c = iconTone(0.78f, a);           // Zzz：hsla(h,s%,78%,a)
-    int u = max(1, (int)lroundf(un[i]));   // 网页是 3.2/2.7/2.3px，浏览器抗锯齿；这里取整成硬边
+    int u = max(1, (int)lroundf(un[i] * PX / 4.0f));   // 网页是 3.2/2.7/2.3px，浏览器抗锯齿；这里取整成硬边
+                            /* 2026-12-06 19:0x：原来写死 3/2px，不跟 PX 走。
+                               聊天缩到 2px/格时眼睛只剩 30px 高，Z 还是 15px，
+                               比眼睛一半还高，看着就像"Z 太大"。现在按 PX 等比缩。 */
     for (int r = 0; r < 5; r++) {
       uint8_t bits = Z5_BITS[r];
       for (int q = 0; q < 5; q++)
@@ -783,8 +804,8 @@ static void faceRender() {
   g_ampCur += (g_ampTgt - g_ampCur) * (1.0f - powf(0.84f, dtF));
   float ux = g_dirCur[0] + (g_dirTgt[0] - g_dirCur[0]) * easeC(g_dirT);
   float uy = g_dirCur[1] + (g_dirTgt[1] - g_dirCur[1]) * easeC(g_dirT);
-  float ddx = ux * g_ampCur;
-  float ddy = uy * g_ampCur;
+  float ddx = ux * g_ampCur * g_gazeDamp;
+  float ddy = uy * g_ampCur * g_gazeDamp;
 
   // 偷看：整体缓慢横移，探出→缩回→再探出→停→换边
   // 以前偏移是直接加到 ex 上的，相位落在哪就从哪起跳，从别的表情切进来会瞬移；

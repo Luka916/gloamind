@@ -16,6 +16,7 @@
 //    ?               帮助
 // ===========================================================
 #include <Esp.h>
+#include "font_bin.h"   /* 16x16 中文点阵（GB2312 6883 字），源 1.4MB 但只占 flash ~220KB */
 #include <BLEDevice.h>
 #include <BLEServer.h>
 #include <BLEUtils.h>
@@ -25,6 +26,9 @@
 #include <FFat.h>   /* 10MB ffat 分区（0x610000，0x9E0000）。fs_probe 已实测可挂载 */
 #include <Preferences.h>  /* 蓝牙禁用标记改存 NVS：这个板子的 FAT 分区现在写不进去 */
 #include <WiFi.h>   /* 只用来做"射频体检"：扫一次 AP 就知道天线和前端好不好 */
+#include <WiFiClientSecure.h>   /* 接 DeepSeek 要 TLS */
+#include <HTTPClient.h>
+#include <ArduinoJson.h>        /* POST 的 body 和回来的 JSON 都用它拼/拆，别手写 */
 
 /* ---------------- 蓝牙（BLE）----------------
    用 Nordic UART Service（NUS）——这不是我发明的协议，是行业里"蓝牙串口"
@@ -59,14 +63,20 @@ static String g_reply;   // 本次命令要回给手机的话
 #define PIN_MOSI  11
 #define PIN_CS    10
 #define PIN_DC     9
-#define PIN_RST    8
+#define PIN_RST   18
 #define PIN_BLK    7
 #define PIN_NECK  14        // 云台舵机信号（黄线）· 水平 PAN
-#define PIN_TILT  18        // 云台舵机信号（黄线）· 竖直 TILT
+#define PIN_TILT   8        // 云台舵机信号（黄线）· 竖直 TILT（RST占用18后换到这里）
 #define PIN_TOUCH 13        // 头顶触摸板 OUT（TTP223，3V3 供电，高有效）
 #define PIN_TOUCH2 17       // 下巴触摸板 OUT（第二个 TTP223）
                             /* 为什么是 17：18 是 TILT 舵机，13 已给头顶，
                                17 就在 18 上面一根，空着且不是启动脚。 */
+
+/* 板载 BOOT 键（GPIO 0，按下为 LOW）。2026-12-06 加：
+   不接屏幕、不配 WiFi 也能立刻看到"眼睛缩到左上角 + 下面打字"的效果。
+   短按一下换一句，循环播放。注意：开机时按住 BOOT 会进下载模式，那是芯片
+   出厂固化的行为，运行时短按不受影响。 */
+#define PIN_BOOT   0
 
 /* 启动保护变量（必须放在 setup 与命令处理之前，否则 C++ 报未声明） */
 /* ==================== 启动保护（防"蓝牙崩溃 → 无限重启"） ====================
@@ -280,7 +290,7 @@ static uint32_t fpsShown = 0;   // 上一秒的实际帧数（临时诊断用）
 
 // 自动行为（桌宠要有活物感；串口一发命令就交还手动）
 static bool     g_auto     = true;
-static bool     g_showFps  = true;   // 左上角帧率字样，f 0 可关（正式摆桌上时关掉）
+static bool     g_showFps  = false;  // 左上角帧率字样，f 1 可开（2026-12-06 默认关，客户嫌挡眼睛）
 static uint32_t g_nextMood = 0;
 static uint32_t g_nextDir  = 0;
 
@@ -295,6 +305,558 @@ static uint8_t  g_petCount = 0;
    两段都用 700ms 插值，所以是"渐渐退去"，不是啪一下换脸。 */
 static uint32_t g_warmAt   = 0;
 static uint32_t g_petWin   = 0;
+
+/* ==================== 好感度系统（从电视头移植）2026-11-30 ====================
+   两本账：
+     ① bond  关系底子 0~100  —— 涨得很慢，长期处出来的，决定"它把你当什么人"
+     ② mood  今天心情 -50~+50 —— 变得快，摸一下立刻有反应
+   阶段只看 bond：陌生 / 熟悉 / 亲近 / 依赖。
+   屏幕小（160×128）不显示页面，全靠表情和动作体现 —— 客户要的就是"它会
+   嫌弃你、也会黏你"，不是一条进度条。
+   断电不丢：存 NVS，namespace = bond。 */
+static uint8_t  g_bond      = 10;
+static int8_t   g_mood      = 0;
+static bool     g_wasAway   = false;
+static bool     g_wasMad    = false;
+static uint32_t g_lastSeen  = 0;   // 上次互动时刻（判"多久没见"）
+static uint8_t  g_petStreak = 0;   // 连摸次数（烦了用）
+
+/* 摸一下之后该给什么反应。定义放这里（不放函数旁边）是必须的：
+   Arduino 会把函数原型自动提到文件最前面，类型也得先有定义，否则报
+   "'BondReaction' does not name a type"。 */
+enum BondReaction { BR_STRANGER, BR_LOVE, BR_HAPPY, BR_ANNOYED };
+
+/* ==================== 中文字库 + 打字机（从电视头移植，适配 160×128） ====================
+   1.8 寸屏只有 160 宽：一个汉字 16px，一行最多 9 个（9×17 = 153px）。
+   所以聊天时让眼睛闭上，整块屏让给字 —— 睁着眼往眼睛上铺字会糊成一团，
+   160×128 上没有别的排法。打完字过几秒自己睁眼。
+
+   字库：GNU Unifont 11.0.03（GPLv2+ 带字体嵌入例外，免费商用），16×16 点阵，
+   覆盖 GB2312 全部汉字。源文件 1.4MB，编译进 flash 只占约 220KB。 */
+#define TXT_MAX_CH  120                  // 最多 120 个字
+#define TXT_LEFT    3
+#define TXT_TOP     42                   // 小眼降到 2px/格后占 y≈10~40，字从 42 往下排；4 行到 114，声波在 120
+#define TXT_CW      17                   // 16px 字宽 + 1px 间距
+#define TXT_LH      18
+#define TXT_COLS    9                    // 一行 9 个汉字；6 行 = 54 字/屏
+
+static uint16_t g_typeAt[TXT_MAX_CH];    // 每个字该出现的时刻(ms)
+static uint8_t  g_typeRow[TXT_MAX_CH];
+static uint8_t  g_typeCol[TXT_MAX_CH];
+static uint16_t g_typeCp[TXT_MAX_CH];    // 每个字的 Unicode
+static int      g_typeN  = 0;
+static uint32_t g_typeT0 = 0;
+static bool     g_typeOn = false;
+
+/* 聊天模式：打字期间眼睛闭上，整块屏让给字。
+   chatEndAt = 打完最后一句后再保留几秒，然后自己睁眼。 */
+static bool     g_chatOn    = false;
+static uint32_t g_chatEndAt = 0;
+
+/* ==================== 聊天小眼：缩到左上角（2026-12-06） ====================
+   2.0 电视头的效果：一说话，眼睛平滑缩到左上角，下半屏让出来显示字幕。
+   1.8 因为 160×128 太小，11-30 移植时退让成"强制闭眼、字铺满屏"——
+   代价是聊天时完全看不到表情，只剩一整块字，像在看终端。
+   现在把 2.0 那套缩放数学搬过来，靠的是 pet_face.h 里 PX 从常量改成了变量。
+
+   换算：眼睛中点格坐标 = (14+26)/2 = 20 格，Y = 16 格。
+   要让中点落在目标像素 (cxT,cyT)：补偿格 = cxT/px − 20。
+
+   2026-12-06 18:4x 对照 2.0 重算：
+   2.0 是 320×240、8px/格 → 3px/格，缩小到 37.5%，眼睛从 60% 屏宽掉到 22%，
+   所以"缩得很狠、飘得很明显"。
+   原先把 1.8 写成 4→3 只有 75%，几乎没变小，只平移了一下 —— 这就是看着不像的原因。
+   1.8 用 4→2（50%），配合 PX=2 的整格绘制，视觉占比才接近 2.0：
+     大眼：双眼 24 格×4 = 96px（60% 屏宽），高 15 格×4 = 60px（47% 屏高）
+     小眼：双眼 24 格×2 = 48px（30% 屏宽），高 15 格×2 = 30px（23% 屏高）
+   2.0 小眼占 18.75% 屏高，1.8 取 23.4%，是整数像素下最接近的一档。
+   落点按 2.0 的比例换算：(46/320, 48/240) = (14.4%, 20%) → 但 1.8 小眼半宽 24px，
+   左边缘会出画，所以 X 从 23 挪到 28（17%），Y 取 25（19.5%）。 */
+#define ZOOM_PX_BIG    4
+#define ZOOM_PX_SMALL  2               // 2026-12-06：3→2。3 只缩 25%，看不出"飘"
+#define ZOOM_IDLE_MS   10000           // 10 秒不说话就自己飘回大眼
+
+static float    g_zoomT      = 0.0f;   // 0=全屏大眼，1=左上角小眼
+static float    g_zoomTarget = 0.0f;
+static uint32_t g_zoomIdleAt = 0;
+static float    g_bigCX   = 80.0f, g_bigCY   = 64.0f;   // 大眼中心（屏正中）
+static float    g_smallCX = 28.0f, g_smallCY = 24.0f;   // 小眼中心（左上角）
+
+static void animZoomTick(uint32_t now) {
+  /* 指数趋近，约 0.25 秒走完 90%。线性插值看着像机器在匀速平移。
+     底数 0.82 与 2.0 一致；指数里用真实帧间隔，掉帧时速度不会变慢。 */
+  float k = 1.0f - powf(0.82f, g_faceStepMs * 0.06f);
+  if (k > 0.5f) k = 0.5f;
+  g_zoomT += (g_zoomTarget - g_zoomT) * k;
+  if (fabsf(g_zoomTarget - g_zoomT) < 0.002f) g_zoomT = g_zoomTarget;
+
+  /* 整格缩：4 → 2，中间经过 3。像素风不能吃小数，否则边缘糊。 */
+  int px = ZOOM_PX_BIG - (int)lroundf((float)(ZOOM_PX_BIG - ZOOM_PX_SMALL) * g_zoomT);
+  if (px < ZOOM_PX_SMALL) px = ZOOM_PX_SMALL;
+  g_px = px;
+
+  float cxT = g_bigCX + (g_smallCX - g_bigCX) * g_zoomT;
+  float cyT = g_bigCY + (g_smallCY - g_bigCY) * g_zoomT;
+  g_eyeOxG = cxT / (float)px - 20.0f;
+  g_eyeOyG = cyT / (float)px - 16.0f;
+
+  /* 缩得越小，视线幅度压得越狠（2.0 同款：小眼只留 15% 摆幅）。
+     不留这一手，小眼会在左上角来回跳，看着像抖，不像"在看"。 */
+  g_gazeDamp = 1.0f - 0.85f * g_zoomT;
+
+  /* 10 秒没说话 → 自己飘回变大，字一起收掉，不然会压在大眼睛上 */
+  if (g_zoomTarget > 0.5f && g_zoomIdleAt &&
+      (uint32_t)(now - g_zoomIdleAt) > ZOOM_IDLE_MS) {
+    g_zoomTarget = 0.0f;
+    g_zoomIdleAt = 0;
+    g_typeOn     = false;
+    Serial.println("zoom out (idle 10s)");
+  }
+}
+
+static void zoomEnterChat(uint32_t now) {
+  g_zoomTarget = 1.0f;
+  g_zoomIdleAt = now ? now : 1;
+  if (g_auto) g_nextMood = now + 12000;   // 缩着的时候别让自动换表情抢戏
+}
+
+/* UTF-8 解码：返回字符 Unicode，并把 i 推到下一个字符起点。
+   4 字节（emoji）整段丢掉 —— 字库里没有，返回 0 让上层跳过，
+   不然一个 😊 会变成 4 个方块占 4 格。 */
+static uint16_t utf8Next(const char* s, int len, int* i) {
+  unsigned char c = (unsigned char)s[*i];
+  if (c < 0x80) { (*i)++; return c; }
+  if ((c & 0xE0) == 0xC0 && *i + 1 < len) {
+    uint16_t cp = ((uint16_t)(c & 0x1F) << 6) | ((unsigned char)s[*i+1] & 0x3F);
+    *i += 2; return cp;
+  }
+  if ((c & 0xF0) == 0xE0 && *i + 2 < len) {
+    uint16_t cp = ((uint16_t)(c & 0x0F) << 12) | ((uint16_t)((unsigned char)s[*i+1] & 0x3F) << 6)
+               | ((unsigned char)s[*i+2] & 0x3F);
+    *i += 3; return cp;
+  }
+  if ((c & 0xF8) == 0xF0 && *i + 3 < len) { *i += 4; return 0; }
+  (*i)++; return 0xFFFD;
+}
+
+/* 二分查字库：命中返回序号，未命中返回 -1 */
+static int fontFind(uint16_t cp) {
+  int lo = 0, hi = FONT_N - 1;
+  while (lo <= hi) {
+    int mid = (lo + hi) >> 1;
+    uint16_t v = FONT_INDEX[mid];
+    if (v == cp) return mid;
+    if (v < cp) lo = mid + 1; else hi = mid - 1;
+  }
+  return -1;
+}
+
+/* 画一个 16×16 点阵字。每字 32 字节，2 字节一行，bit15 = 最左列 */
+static void fontDraw(uint16_t cp, int x, int y, uint16_t color) {
+  int idx = fontFind(cp);
+  if (idx < 0) return;
+  const uint8_t* b = &FONT_BITS[idx * FONT_BYTES];
+  for (int row = 0; row < 16; row++) {
+    uint16_t bits = ((uint16_t)b[row*2] << 8) | b[row*2+1];
+    for (int col = 0; col < 16; col++) {
+      if (bits & (1U << (15 - col))) spr.drawPixel(x + col, y + row, color);
+    }
+  }
+}
+
+/* 排版：中文按字换行（中文没有空格分词，逐字排就对了） */
+static void typeLayout(void) {
+  for (int i = 0; i < g_typeN; i++) {
+    g_typeRow[i] = (uint8_t)(i / TXT_COLS);
+    g_typeCol[i] = (uint8_t)(i % TXT_COLS);
+  }
+}
+
+/* 开始打一段话。字库没有的字（生僻字、符号）不占格 —— 宁可少一个字，
+   也不要留一个空方块。 */
+static void typeStart(const char* s, uint32_t now) {
+  int byteLen = strlen(s);
+  int bi = 0, n = 0;
+  uint32_t acc = 0;
+  while (bi < byteLen && n < TXT_MAX_CH) {
+    uint16_t cp = utf8Next(s, byteLen, &bi);
+    if (cp == 0) continue;
+    if (cp != ' ' && fontFind(cp) < 0) continue;
+    g_typeCp[n] = cp;
+    g_typeAt[n] = (uint16_t)(acc > 60000 ? 60000 : acc);
+    g_typeRow[n] = 0; g_typeCol[n] = 0;
+
+    /* 停顿节奏：中文标点停久一点，读起来才像在说话 */
+    if      (cp == '，' || cp == ',' || cp == '、') acc += 220;
+    else if (cp == '。' || cp == '？' || cp == '！' || cp == '?' || cp == '!' || cp == '.') acc += 340;
+    else if (cp == ' ') acc += 25;
+    else acc += 90;
+    n++;
+  }
+  g_typeN  = n;
+  typeLayout();
+  g_typeT0 = now;
+  g_typeOn = true;
+}
+
+/* ==================== BOOT 键演示（2026-12-06） ====================
+   不接屏幕、不配 WiFi，按一下板载 BOOT 就看得到完整效果：
+   眼睛缩到左上角 → 下面逐字打出来 → 4 秒后自己飘回大眼。
+   每按一次换下一句，循环。跟串口 `y <文字>` 完全同一条路，区别只是
+   字符串来自这张表。 */
+static const char* const BOOT_DEMO[] = {
+  "你好呀，我是小眼睛。",
+  "按一下 BOOT 键，我就在左上角跟你说话。",
+  "眼睛缩小了，但还在眨、还在看你。",
+  "这样下半块屏就能放下三四十个字。",
+  "按一下换下一句，我会自己飘回去变大。",
+};
+#define BOOT_DEMO_N (int)(sizeof(BOOT_DEMO) / sizeof(BOOT_DEMO[0]))
+
+static uint8_t  g_bootDemoIdx = 0;
+static bool     g_bootDown    = false;  // 已确认按下的状态
+static uint8_t  g_bootCnt     = 0;      // 连续同电平的轮数，当消抖
+static uint32_t g_bootDownAt  = 0;      // 这一下按住的起点（判长按）
+static bool     g_bootLongDone = false; // 这一下长按已经用掉了
+
+/* 2026-12-06 19:2x：全部表情轮播。
+   长按 BOOT 1 秒进入，每 2 秒换一个，25 个演完循环；再长按 / 短按一下退出。
+   目的：不用串口一条条敲 `m <名字>`，肉眼一次看完所有表情和它们的装饰。 */
+static bool     g_showAll   = false;
+static uint8_t  g_showIdx   = 0;
+static uint32_t g_showNext  = 0;
+
+static void bootDemoStart() {
+  const char* line = BOOT_DEMO[g_bootDemoIdx];
+  g_bootDemoIdx = (uint8_t)((g_bootDemoIdx + 1) % BOOT_DEMO_N);
+  g_chatOn = true;                         // 走聊天那条路 → 自动缩眼、自动飘回
+  typeStart(line, millis());
+  Serial.printf("[boot] demo %d/%d: %s\n", g_bootDemoIdx, BOOT_DEMO_N, line);
+}
+
+static void handleBootBtn(uint32_t now) {
+  bool down = (digitalRead(PIN_BOOT) == LOW);
+
+  /* 消抖：电平要连续 3 轮一致才采信。按下和松开都各算一次边沿，
+     这样子"短按"可以在松手那一刻执行，手感更跟手。 */
+  if (down != g_bootDown) {
+    if (++g_bootCnt < 3) return;
+    g_bootCnt  = 0;
+    g_bootDown = down;
+    if (down) {                            // 按下
+      g_bootDownAt   = now ? now : 1;
+      g_bootLongDone = false;
+    } else {                               // 松开
+      if (!g_bootLongDone) {
+        if (g_showAll) {                   // 轮播中：短按退出
+          g_showAll = false;
+          Serial.println("[show] off");
+          g_zoomTarget = 0.0f;
+          g_nextMood = now + 3000;
+          faceSetMood(M_NORMAL, 300.0f);
+        } else {
+          bootDemoStart();
+        }
+      }
+      g_bootLongDone = false;
+    }
+    return;
+  }
+  g_bootCnt = 0;
+  if (!g_bootDown || g_bootLongDone) return;
+
+  /* 长按满 1 秒 → 切换轮播 */
+  if ((uint32_t)(now - g_bootDownAt) >= 1000) {
+    g_bootLongDone = true;
+    g_showAll = !g_showAll;
+    if (g_showAll) {
+      g_showIdx  = 0;
+      g_showNext = now;                    // 立刻演第一个
+      g_chatOn = false; g_typeOn = false;  // 别让聊天字幕糊在轮播上（波形在 g_chatOn 关掉后就不画了）
+      Serial.println("[show] on: 25 moods at small-eye corner, 2s each");
+    } else {
+      Serial.println("[show] off");
+      g_zoomTarget = 0.0f;                 // 飘回大眼
+      g_nextMood = now + 3000;             // 别刚退出就被自动行为立刻换掉
+      faceSetMood(M_NORMAL, 300.0f);
+    }
+  }
+}
+
+/* 画已经打出来的字。返回是否还在打（用来决定要不要保持闭眼）。 */
+static bool drawChatText(uint32_t now) {
+  if (!g_typeOn || g_typeN <= 0) return false;
+
+  uint32_t el = now - g_typeT0;
+  int shown = 0;
+  for (int i = 0; i < g_typeN; i++) if (el >= g_typeAt[i]) shown = i + 1;
+  if (shown <= 0) return true;
+
+  uint16_t color = spr.color565(185, 105, 255);   // 紫字（跟电视头一致）
+  int lastIdx = -1;
+  for (int i = 0; i < shown; i++) {
+    int x = TXT_LEFT + g_typeCol[i] * TXT_CW;
+    int y = TXT_TOP  + g_typeRow[i] * TXT_LH;
+    if (y > SCR_H - 16) break;                    // 超出屏幕不画
+    fontDraw(g_typeCp[i], x, y, color);
+    lastIdx = i;
+  }
+
+  /* 光标：停顿时闪，打字时实心跟着走 */
+  if (lastIdx >= 0) {
+    int prevAt = g_typeAt[shown - 1];
+    int nextAt = (shown < g_typeN) ? g_typeAt[shown] : (prevAt + 9999);
+    bool pausing = (nextAt - prevAt) > 150;
+    bool showCur = pausing ? (((el / 200) % 2) == 0) : true;
+    int x = TXT_LEFT + (g_typeCol[lastIdx] + 1) * TXT_CW - 4;
+    int y = TXT_TOP + g_typeRow[lastIdx] * TXT_LH;
+    if (showCur && y <= SCR_H - 16)
+      spr.fillRect(x, y + 2, 3, 13, color);
+  }
+  return shown < g_typeN;
+}
+
+/* ==================== Siri 式声波（从电视头移植，缩到 160 宽） ====================
+   电视头那版放在右上角、宽 152px；1.8 寸屏只有 160 宽，而且聊天时整屏都是字，
+   所以缩成屏幕最底下一条细波（y=120，高约 10px），宽度 120px。
+   原理一样：三根正弦波叠加，中间振幅大两头收窄（包络 1-u²），
+   时间推进 = 波形流动。待机时是一条几乎不动的细线。 */
+static uint32_t g_waveListenAt = 0;
+static bool     g_waveListening = false;
+
+static void drawWave(uint32_t now, bool listening) {
+  const int cx = 80;
+  const int cy = 120;
+  uint16_t col = spr.color565(180, 235, 255);   // 淡青，跟紫字区分
+
+  static float amp = 0.0f, span = 12.0f;
+  float ampT  = listening ? 5.0f : 1.0f;
+  float spanT = listening ? 58.0f : 10.0f;
+  amp  += (ampT - amp) * 0.12f;
+  span += (spanT - span) * 0.12f;
+
+  uint32_t t = now - g_waveListenAt;
+  float phase = t * 0.012f;
+
+  for (int layer = 0; layer < 2; layer++) {
+    uint16_t c = layer == 0 ? spr.color565(255, 90, 130)
+                            : spr.color565(120, 230, 180);
+    float freq = 0.14f + layer * 0.05f;
+    float off  = layer * 1.7f;
+    for (int dx = -(int)span; dx <= (int)span; dx++) {
+      float u = (float)dx / span;
+      float env = 1.0f - u * u;
+      if (env <= 0) continue;
+      float y = amp * env * sinf(dx * freq - phase + off);
+      int px = cx + dx, py = cy + (int)lroundf(y);
+      if (px < 0 || px >= SCR_W || py < 0 || py >= SCR_H) continue;
+      spr.drawPixel(px, py, c);
+    }
+  }
+  if (!listening)
+    spr.drawLine(cx - (int)span, cy, cx + (int)span, cy, col);
+}
+
+/* ==================== AI 对话（DeepSeek）从电视头移植 2026-11-30 ====================
+   链路：手机蓝牙 / 电脑串口发 `u 你好`
+        → 连 WiFi（配一次存 NVS，以后不用再烧固件）
+        → HTTPS POST api.deepseek.com/chat/completions
+        → 取 choices[0].message.content
+        → 闭眼 + 一个字一个字打出来
+
+   记忆：最近 6 轮上下文放 RAM，掉电就清。真正的长期记忆要接服务器，不在这版。
+   setInsecure：不校验证书链。这玩具只发聊天文本，换 40KB RAM 和几百毫秒启动，
+   值。真要做商用产品得换成根证书。
+
+   ★ 这个 key 之前聊天里发出去过（等于公开）。要用的话先去平台作废旧 key、
+     生成新的填进 AI_KEY，否则谁都能拿它刷你的账单。 */
+#define AI_KEY          "sk-8a096956186544119b5dfb8c6cfd5c6e"
+#define AI_HOST         "api.deepseek.com"
+#define AI_PATH         "/chat/completions"
+#define AI_MODEL        "deepseek-chat"
+#define AI_HIST_ROUNDS  4                    // 屏太小，记 4 轮够了
+#define AI_MAX_CHARS    48                   // 160×128 一屏 54 字，留点余量
+
+/* 默认 WiFi 先留空字符串：客户用 `u wifi 名字|密码` 配一次，存 NVS。 */
+#define AI_SSID_DEF     ""
+#define AI_PASS_DEF     ""
+
+static String   g_aiSsid, g_aiPass;
+static bool     g_aiCfgLoaded = false;
+static String   g_aiHist[AI_HIST_ROUNDS * 2];
+static int      g_aiHistN = 0;
+
+/* 人设空着 = 不往请求里塞 system，回什么就是 DeepSeek 默认的回答 */
+static const char AI_PERSONA[] = "";
+
+static void aiLoadCfg(void) {
+  if (g_aiCfgLoaded) return;
+  g_aiCfgLoaded = true;
+  Preferences p;
+  if (p.begin("aiwifi", true)) {
+    g_aiSsid = p.getString("ssid", "");
+    g_aiPass = p.getString("pass", "");
+    p.end();
+  }
+  if (!g_aiSsid.length()) { g_aiSsid = AI_SSID_DEF; g_aiPass = AI_PASS_DEF; }
+}
+
+static bool aiSaveCfg(const String& ssid, const String& pass) {
+  Preferences p;
+  if (!p.begin("aiwifi", false)) return false;
+  p.putString("ssid", ssid);
+  p.putString("pass", pass);
+  p.end();
+  g_aiSsid = ssid; g_aiPass = pass; g_aiCfgLoaded = true;
+  return true;
+}
+
+/* 连不上要能看出"为什么"。status=6 只是没连上，真正原因在 reason 里：
+   15 密码错 / 201 没扫到 AP / 205 被踢。 */
+static void aiWifiEvent(WiFiEvent_t e, WiFiEventInfo_t info) {
+  if (e == ARDUINO_EVENT_WIFI_STA_DISCONNECTED) {
+    Serial.printf("[wifi] 断开 reason=%d\n", (int)info.wifi_sta_disconnected.reason);
+  }
+}
+
+static bool aiWifiEnsure(void) {
+  if (WiFi.status() == WL_CONNECTED) return true;
+  static bool evHooked = false;
+  if (!evHooked) { evHooked = true; WiFi.onEvent(aiWifiEvent); }
+  aiLoadCfg();
+  if (!g_aiSsid.length()) {
+    say("AI: 没配 WiFi，先发 u wifi 名字|密码\n");
+    return false;
+  }
+  say("WiFi 连 %s ...\n", g_aiSsid.c_str());
+  WiFi.persistent(false);        // 别把凭据反复写 flash，寿命要紧
+  WiFi.mode(WIFI_STA);
+  WiFi.setSleep(false);          // 省电换延迟：聊天要快
+  WiFi.begin(g_aiSsid.c_str(), g_aiPass.c_str());
+  uint32_t t0 = millis();
+  while (WiFi.status() != WL_CONNECTED && millis() - t0 < 15000) {
+    delay(100);
+    if ((millis() - t0) % 1000 < 100) Serial.print('.');
+  }
+  Serial.println();
+  if (WiFi.status() != WL_CONNECTED) {
+    say("WiFi 失败 status=%d\n", (int)WiFi.status());
+    return false;
+  }
+  say("WiFi ok %s  %dms  heap=%u\n", WiFi.localIP().toString().c_str(),
+      (int)(millis() - t0), (unsigned)ESP.getFreeHeap());
+  return true;
+}
+
+static void aiHistPush(bool isUser, const String& s) {
+  if (g_aiHistN >= AI_HIST_ROUNDS * 2) {
+    for (int i = 1; i < g_aiHistN; i++) g_aiHist[i - 1] = g_aiHist[i];
+    g_aiHistN--;
+  }
+  g_aiHist[g_aiHistN++] = s;
+  (void)isUser;
+}
+
+/* 发一次请求。成功返回 true，out 里是回话。 */
+static bool aiAsk(const String& userText, String& out) {
+  JsonDocument doc;
+  doc["model"]       = AI_MODEL;
+  doc["max_tokens"]  = 200;
+  doc["temperature"] = 1.0f;
+  doc["stream"]      = false;
+
+  JsonArray msgs = doc["messages"].to<JsonArray>();
+  if (AI_PERSONA[0]) {
+    JsonObject o = msgs.add<JsonObject>();
+    o["role"] = "system";
+    o["content"] = AI_PERSONA;
+  }
+  for (int i = 0; i < g_aiHistN; i++) {
+    JsonObject o = msgs.add<JsonObject>();
+    o["role"]    = (i & 1) ? "assistant" : "user";
+    o["content"] = g_aiHist[i];
+  }
+  {
+    JsonObject o = msgs.add<JsonObject>();
+    o["role"] = "user";
+    o["content"] = userText;
+  }
+
+  String body;
+  serializeJson(doc, body);
+  Serial.printf("[ai] req %u bytes, hist=%d\n", (unsigned)body.length(), g_aiHistN);
+
+  /* WiFiClientSecure 的 mbedtls 上下文 40KB 级别，放堆上，别吃任务栈 */
+  WiFiClientSecure* cli = new WiFiClientSecure();
+  if (!cli) { say("AI: 内存不够\n"); return false; }
+  cli->setInsecure();
+  cli->setTimeout(20000);
+
+  HTTPClient https;
+  https.setTimeout(20000);
+  https.setConnectTimeout(12000);
+  bool ok = false;
+
+  if (!https.begin(*cli, "https://" AI_HOST AI_PATH)) {
+    say("AI: https.begin 失败\n");
+  } else {
+    https.addHeader("Content-Type", "application/json");
+    https.addHeader("Authorization", String("Bearer ") + AI_KEY);
+    int code = https.POST(body);
+    if (code != 200) {
+      String err = https.getString();
+      say("AI http %d %s\n", code, err.substring(0, 120).c_str());
+    } else {
+      String payload = https.getString();
+      JsonDocument rdoc;
+      DeserializationError e = deserializeJson(rdoc, payload);
+      if (e) {
+        say("AI: 解析失败 %s\n", e.c_str());
+      } else {
+        const char* c = rdoc["choices"][0]["message"]["content"] | "";
+        if (c && *c) { out = c; ok = true; }
+        else say("AI: 回话是空的\n");
+      }
+    }
+    https.end();
+  }
+  delete cli;
+  return ok;
+}
+
+/* 按"字"截断，不能按字节切 —— 会把汉字切半个，屏上变成乱码 */
+static String aiTruncChars(const String& s, int n) {
+  int len = s.length(), i = 0, cnt = 0;
+  while (i < len && cnt < n) { utf8Next(s.c_str(), len, &i); cnt++; }
+  return s.substring(0, i);
+}
+
+/* 主入口：发一句话，等回话，上屏 */
+static void aiChat(const String& text) {
+  String msg = text; msg.trim();
+  if (!msg.length()) return;
+
+  g_chatOn = true;
+  typeStart("…", millis());           // 先打个省略号，"在想"
+
+  if (!aiWifiEnsure()) {
+    typeStart("没连上网络。", millis());
+    return;
+  }
+
+  String reply;
+  uint32_t t0 = millis();
+  bool ok = aiAsk(msg, reply);
+  uint32_t dt = millis() - t0;
+  if (!ok) { typeStart("网络走神了，再说一次？", millis()); return; }
+
+  reply = aiTruncChars(reply, AI_MAX_CHARS);
+  aiHistPush(true,  msg);
+  aiHistPush(false, reply);
+
+  Serial.printf("[ai] %lums: %s\n", (unsigned long)dt, reply.c_str());
+  typeStart(reply.c_str(), millis());
+}
 
 /* ==================== 表情分三层 ====================
    2026-11-16 15:05 重排。原来"能待住的"全塞进一个常驻池随机抽，于是彩虹眼、
@@ -399,6 +961,13 @@ static uint32_t g_touch2At   = 0;
    ② 串口 `x` 命令能走同一条路 —— 不用真用手按也能验证/演示"摸太多次会烦"。 */
 static void petReact(uint32_t now, bool head);
 
+/* 好感度函数定义在文件后半段（要碰 g_mood 等），这里先声明给串口命令用 */
+static const char* bondStageName(uint8_t b);
+
+/* AI 对话定义在字体块后面，串口命令要先声明 */
+static void aiChat(const String& text);
+static void aiLoadCfg(void);
+
 static void execCommand(String buf) {
   buf.trim();
   if (!buf.length()) return;
@@ -415,13 +984,39 @@ static void execCommand(String buf) {
     if (g_asleep) { g_asleep = false; faceSetMood(M_STARTLE, 180.0f); }
   }
 
-  /* 只有"真会改变画面"的命令才关自动模式。
-     ? 和 i 是只读的 —— 以前敲个问号看帮助，桌宠就从此不动了，很莫名其妙。 */
-  /* c 不带参数是纯查询，跟 ? / i 一样不该关掉自动模式；
-     c p / c t / c s 会改状态，按"会改变画面"处理。 */
-  if (!readOnly) g_auto = false;
+  /* 只有"真的要接管画面/舵机"的命令才关自动模式。
+     2026-11-16 19:2x 实测踩坑：用户为了看仪表盘发了 `f 1`，机器人从此
+     一动不动、只剩眨眼睛 —— 因为眨眼是渲染层自己跑的，不受 g_auto 管，
+     表情和转头却全在自动模式里。于是"看一眼 fps"就把桌宠变成了标本。
+
+     现在收紧成白名单：只有手动指定表情(m)、视线(d)、舵机(p/t)、松力(z)
+     才算接管。f(仪表盘) / b(眨眼) / h(色相) / l(亮度) 都是设置项，
+     调完它还得继续活；? / i / c 查询更不该影响行为。 */
+  bool takeOver = (cmd == 'm' || cmd == 'M' || cmd == 'd' || cmd == 'D'
+                   || cmd == 'p' || cmd == 'P' || cmd == 't' || cmd == 'T'
+                   || cmd == 'z' || cmd == 'Z');
+  if (takeOver) g_auto = false;
 
   switch (cmd) {
+    /* s      开关全部表情轮播（等价于长按 BOOT 1 秒）
+       轮播时每 2 秒换一个，25 个循环，串口同步打印名字。 */
+    case 's': case 'S': {
+      g_showAll = !g_showAll;
+      if (g_showAll) {
+        g_showIdx  = 0;
+        g_showNext = millis();
+        g_chatOn = false; g_typeOn = false;
+        g_waveListenAt = 0;
+        say("show all: on (small-eye corner, 2s each)\n");
+      } else {
+        say("show all: off\n");
+        g_zoomTarget = 0.0f;
+        g_auto     = true;                 // 轮播只接管画面，退出后要继续活
+        g_nextMood = millis() + 3000;
+        faceSetMood(M_NORMAL, 300.0f);
+      }
+      break;
+    }
     case 'm': case 'M': {
       int id = findMood(arg);
       if (id >= 0) { faceSetMood(id); say("mood -> %s\n", MOOD_NAMES[id]); }
@@ -430,18 +1025,15 @@ static void execCommand(String buf) {
     }
     case 'x': case 'X': {
       /* 模拟摸头顶。不给参数就摸一下，`x 12` 连摸 12 下 ——
-         用来验证"第 4 下不耐烦 / 第 8 下生气 / 第 12 下更生气"这条曲线，
-         也用来给不摸它的人演示。 */
+         用来验证"陌生会嫌弃 / 熟了才脸红 / 连摸 5 下会烦"这条曲线，
+         也用来给不摸它的人演示。注意：现在反应由 bond 决定，不再是固定剧本。 */
       int n = arg.length() ? constrain(arg.toInt(), 1, 30) : 1;
       bool wasAsleep = g_asleep;
-      for (int i = 0; i < n; i++) {
-        petReact(millis(), true);
-        if (g_petCount == 4 || g_petCount == 8 || g_petCount == 12)
-          say("  第 %u 下 -> %s\n", (unsigned)g_petCount, MOOD_NAMES[g_moodId]);
-      }
+      for (int i = 0; i < n; i++) petReact(millis(), true);
       g_touchAt = millis();                    // 让"抬手"那套回落也照样跑
-      say("pet x%d, 这一轮第 %u 下，当前 %s (wasAsleep=%d)\n",
-          n, (unsigned)g_petCount, MOOD_NAMES[g_moodId], wasAsleep ? 1 : 0);
+      say("pet x%d -> bond=%u(%s) mood=%d streak=%u, 当前 %s (wasAsleep=%d)\n",
+          n, (unsigned)g_bond, bondStageName(g_bond), (int)g_mood,
+          (unsigned)g_petStreak, MOOD_NAMES[g_moodId], wasAsleep ? 1 : 0);
       break;
     }
     case 'd': case 'D': {
@@ -475,9 +1067,14 @@ static void execCommand(String buf) {
       say("tilt=%.0f nod=%.1f\n", g_tiltPos, faceNeckNodDeg());
       /* 情绪状态一眼看全：这一轮摸了几下、是不是困了、是不是睡了。
          调"摸太多次会烦"和"太久没人理会睡"的时候，没有这三个数就只能靠猜。 */
-      say("pet=%u/45s drowsy=%d asleep=%d idle=%lus\n",
-          (unsigned)g_petCount, (g_petWin && (uint32_t)(millis() - g_lastPet) > 90000) ? 1 : 0,
-          g_asleep ? 1 : 0, (unsigned long)((millis() - g_lastPet) / 1000));
+      /* 2026-11-16 19:2x 加 auto= —— 以前它不打印，机器人定住时只能靠猜
+         （是睡着了？还是自动被某条命令关了？）。现在一行看全。 */
+      say("bond=%u(%s) mood=%d streak=%u away=%d mad=%d\n",
+          (unsigned)g_bond, bondStageName(g_bond), (int)g_mood,
+          (unsigned)g_petStreak, g_wasAway ? 1 : 0, g_wasMad ? 1 : 0);
+      say("drowsy=%d asleep=%d idle=%lus auto=%d\n",
+          ((uint32_t)(millis() - g_lastPet) > 90000) ? 1 : 0,
+          g_asleep ? 1 : 0, (unsigned long)((millis() - g_lastPet) / 1000), g_auto ? 1 : 0);
       say("cfg=%s pan=%d~%d tilt=%d~%d\n", g_cfgSrc, g_panLo, g_panHi, g_tiltLo, g_tiltHi);
       break;
     case 'p': case 'P': {
@@ -644,6 +1241,49 @@ static void execCommand(String buf) {
         say("WiFi 已关闭，heap=%u\n", (unsigned)ESP.getFreeHeap());
         break;
       }
+    case 'y': case 'Y': {
+      /* 直接在屏上打一段话（不联网），用来验证字库/排版，焊东西时也能看效果。
+         例：y 你好，我是小眼睛。 */
+      if (!arg.length()) { say("用法 y <文字>\n"); break; }
+      g_chatOn = true;
+      typeStart(arg.c_str(), millis());
+      say("type %u chars\n", (unsigned)g_typeN);
+      break;
+    }
+    /* u                     看 AI 状态（配了没、记了几轮）
+       u 你好                发给 DeepSeek，回话闭眼打出来
+       u wifi 名字|密码      配网，存 NVS，以后不用再烧固件
+       u clear               清掉对话记忆 */
+    case 'u': case 'U': {
+      String s = arg; s.trim();
+      if (!s.length()) {
+        aiLoadCfg();
+        String ws = (WiFi.status() == WL_CONNECTED) ? WiFi.localIP().toString()
+                  : String(g_aiSsid.length() ? "已配·未连" : "未配");
+        say("AI hist=%d/%d WiFi=%s heap=%u\n",
+            g_aiHistN, AI_HIST_ROUNDS * 2, ws.c_str(), (unsigned)ESP.getFreeHeap());
+        say("u <话> 问它   u wifi 名字|密码 配网   u clear 清记忆\n");
+        break;
+      }
+      if (s.startsWith("wifi ")) {
+        String rest = s.substring(5); rest.trim();
+        /* SSID 自己可能带空格，所以主分隔符用 |，没写 | 才退回第一个空格 */
+        int sp = rest.indexOf('|');
+        if (sp < 0) sp = rest.indexOf(' ');
+        if (sp < 0) { say("用法 u wifi 名字|密码\n"); break; }
+        String ssid = rest.substring(0, sp), pass = rest.substring(sp + 1);
+        ssid.trim(); pass.trim();
+        say(aiSaveCfg(ssid, pass) ? "WiFi 已存，正在连…\n" : "存 NVS 失败\n");
+        WiFi.disconnect(true);
+        aiWifiEnsure();
+      } else if (s.equalsIgnoreCase("clear")) {
+        g_aiHistN = 0;
+        say("对话记忆已清\n");
+      } else {
+        aiChat(s);
+      }
+      break;
+    }
     case '?': printHelp(); break;
     default: say("? for help\n"); break;
   }
@@ -870,6 +1510,8 @@ void setup() {
      反过来的话，第一帧会用编译默认值（30~150）把舵机甩到某个角，
      而真实安全行程可能只有 42~138 —— 那第一下就是顶着壳上电。 */
   cfgLoad();
+  bondLoad();                 /* 读出好感度账本（断电不丢）；必须在舵机 attach 之前
+                                 也好 —— 它只碰 NVS，不影响舵机限位 */
   g_neckPos = g_neckTgt = (float)g_panHome;
   g_tiltPos = g_tiltTgt = (float)g_tiltHome;
 
@@ -877,6 +1519,7 @@ void setup() {
      浮空输入会随机读到高电平 → 莫名其妙自己笑。下拉之后没接线就永远是低。 */
   pinMode(PIN_TOUCH, INPUT_PULLDOWN);
   pinMode(PIN_TOUCH2, INPUT_PULLDOWN);   // 下巴，同样必须下拉
+  pinMode(PIN_BOOT, INPUT_PULLUP);       // 板载 BOOT 键：松开为高，按下为低
 
   servoAttach(PIN_NECK);
   servoWriteDeg(PIN_NECK, (int)g_neckPos);
@@ -1043,10 +1686,26 @@ static int dirRingDist(int a, int b) {
 
 /* 方向 → 头该去哪（相对平视）。和原来兴趣点表里的数一致：
    3 点方向 pan +26、12 点方向 tilt -12；正上方额外多抬一点（它得仰视人）。 */
+/* ==================== 抬头基准 ====================
+   2026-11-16 18:4x。用户："他总是低头，应该抬头大于低头。"
+
+   实测先纠正一件事：低头一次都没有（tilt 从不超过 67，平均 53）。真正的问题是
+   **62 是"水平视线"**——机器人摆在桌上、人站在它上方，所以"平视"在观者眼里
+   就是往下看。而 dir=0（中心）占了 50% 的时间，等于一半时间在看桌面。
+
+   所以不改 tiltHome（那是标定值：晨昏垂头、触摸回落都要它），另立一个
+   "看向基准" = tiltHome - 14。所有自动注视、触摸反应都以它为中心，
+   只有睡觉用 tiltHome + 9（那是真的垂头）。
+
+   这样：平视 48、斜上 38、正上 24、下方 60 —— 整条曲线往上平移 14°，
+   相对关系一点没变。 */
+#define LOOK_UP_DEG 14.0f
+static inline float tiltLook() { return (float)g_tiltHome - LOOK_UP_DEG; }
+
 static void dirToNeck(int d, float &pan, float &tilt) {
   pan  = (float)g_panHome  + DIRS[d].x * 26.0f;
-  tilt = (float)g_tiltHome + DIRS[d].y * 12.0f;
-  if (d == 1) tilt = (float)g_tiltHome - 24.0f;
+  tilt = tiltLook() + DIRS[d].y * 12.0f;
+  if (d == 1) tilt = tiltLook() - 22.0f;
   pan  = (float)constrain(pan,  (float)g_panLo,  (float)g_panHi);
   tilt = (float)constrain(tilt, (float)g_tiltLo, (float)g_tiltHi);
 }
@@ -1145,7 +1804,7 @@ static void gazePick(uint32_t now) {
   }
 
   /* 抬头时顺手把表情带上去：好奇本来就是"抬头 + 瞪眼"一起发生的。 */
-  if (needHead && wantTilt <= (float)g_tiltHome - 14.0f && faceMoodId() == M_NORMAL)
+  if (needHead && wantTilt <= tiltLook() - 8.0f && faceMoodId() == M_NORMAL)
     faceSetMood(M_PEEK, 300);
 
   /* ⑤ 注视时长：一格 2~5 秒，走得远一点就停久一点。
@@ -1186,13 +1845,18 @@ static uint8_t petTally(uint32_t now) {
 }
 
 static void autoBehavior(uint32_t now) {
-  /* 停手一会儿，气就消了。手动模式下也要走，所以放在 g_auto 判断之前。 */
-  if (g_petCount && (uint32_t)(now - g_petWin) > 25000) {
-    g_petCount = 0;
-    if (g_moodId == M_ANGRY || g_moodId == M_ANGRY2) {
+  /* 聊天期间不自己换表情 —— 否则打到一半被"随机换脸"顶掉，
+     屏幕会闪一下眼睛再接着打，看着像坏了。 */
+  if (g_chatOn) return;
+  /* 停手一会儿，气就消了。手动模式下也要走，所以放在 g_auto 判断之前。
+     2026-11-30 改为跟好感度的连摸计数走（原来那套 g_petCount 只按次数演，
+     现在反应由 bond 决定，恢复表情也要跟着 streak）。 */
+  if (g_petStreak && g_lastSeen && (uint32_t)(now - g_lastSeen) > 25000) {
+    g_petStreak = 0;
+    if (g_moodId == M_ANGRY || g_moodId == M_ANGRY2 || g_moodId == M_DESPISE) {
       faceSetMood(M_NORMAL, 400.0f);
       g_nextMood = now + 2500;
-      g_tiltTgt  = (float)g_tiltHome;
+      g_tiltTgt  = tiltLook();
       g_neckTgt  = (float)g_panHome;
       Serial.println("calmed down");
     }
@@ -1273,6 +1937,104 @@ static bool eggAlternating() {
   return true;
 }
 
+/* ==================== 好感度：账本与阶段 ====================
+   和电视头同一套算法，只是这里不画页面 —— 160×128 放不下，也不需要。
+   客户看到的差别是：一上来摸它会躲，混熟了才脸红冒爱心，摸太多会烦。 */
+
+static uint8_t bondStageIdx(uint8_t b) {
+  if (b < 25) return 0;   // 陌生
+  if (b < 50) return 1;   // 熟悉
+  if (b < 75) return 2;   // 亲近
+  return 3;               // 依赖
+}
+static const char* bondStageName(uint8_t b) {
+  switch (bondStageIdx(b)) {
+    case 0: return "stranger";
+    case 1: return "familiar";
+    case 2: return "close";
+    default: return "attached";
+  }
+}
+
+/* 断电不丢：存 NVS。天天不关机也不写坏 —— 只在摸的时候写一次，一天几十次。 */
+static void bondLoad(void) {
+  Preferences p;
+  if (!p.begin("bond", true)) { g_lastSeen = millis(); return; }
+  g_bond    = p.getUChar("bond", 10);
+  g_mood    = (int8_t)p.getChar("mood", 0);
+  g_wasAway = (p.getUChar("away", 0) == 1);
+  g_wasMad  = (p.getUChar("mad",  0) == 1);
+  p.end();
+  g_lastSeen = millis();          // 开机算"刚见到"，不沿用上次的绝对时间
+  Serial.printf("[bond] load bond=%u mood=%d stage=%s\n",
+                (unsigned)g_bond, (int)g_mood, bondStageName(g_bond));
+}
+
+static void bondSave(void) {
+  Preferences p;
+  if (!p.begin("bond", false)) return;
+  p.putUChar("bond", g_bond);
+  p.putChar("mood",  (char)g_mood);
+  p.putUChar("away", g_wasAway ? 1 : 0);
+  p.putUChar("mad",  g_wasMad  ? 1 : 0);
+  p.end();
+}
+
+/* 每次互动都刷新"见到你"的时刻；超过 24 小时没见，攒一笔"你很久没回来" */
+static void bondTouch(uint32_t now) {
+  if (g_lastSeen && (uint32_t)(now - g_lastSeen) > 86400000UL) {
+    g_wasAway = true;
+    g_mood    = (int8_t)constrain((int)g_mood - 12, -50, 50);
+    Serial.println("[bond] you were away > 24h");
+  }
+  g_lastSeen = now;
+  g_wasMad   = false;             // 回来哄一下气就消
+}
+
+/* 摸一下之后该给什么反应。只记账 + 出结论，动作交给 petReact 做。
+   返回类型刻意写 uint8_t 而不是 BondReaction —— Arduino 自动生成的原型会插到
+   文件最前面，那里还没有 enum 定义，写枚举名会编译不过（踩过）。 */
+static uint8_t bondPet(bool head, uint32_t now) {
+  (void)head;
+  bondTouch(now);
+  g_petStreak++;
+  uint8_t st = bondStageIdx(g_bond);
+  BondReaction r;
+
+  if (g_petStreak >= 5) {                       // 连摸太多：跟真的小动物一样会烦
+    r = BR_ANNOYED;
+    g_mood   = (int8_t)constrain((int)g_mood - 8, -50, 50);
+    g_wasMad = true;
+  } else if (st == 0) {                         // 底子浅：躲开 + 嫌弃
+    r = BR_STRANGER;
+    g_mood = (int8_t)constrain((int)g_mood - 3, -50, 50);
+  } else if (st >= 2 && g_mood >= 10) {         // 够熟 + 心情好：脸红冒爱心
+    r = BR_LOVE;
+    g_mood = (int8_t)constrain((int)g_mood + 6, -50, 50);
+  } else {                                      // 一般：开心
+    r = BR_HAPPY;
+    g_mood = (int8_t)constrain((int)g_mood + 4, -50, 50);
+  }
+
+  /* 底子涨得极慢：心情够好、而且不是连摸，才 +1。
+     这条是"养成"的关键 —— 一次摸不满，得处几十次才升一档。 */
+  if (g_mood >= 15 && g_petStreak <= 3) {
+    g_bond = (uint8_t)constrain((int)g_bond + 1, 0, 100);
+  }
+  bondSave();
+  Serial.printf("[bond] pet#%u bond=%u(%s) mood=%d -> react=%d\n",
+                (unsigned)g_petStreak, (unsigned)g_bond, bondStageName(g_bond),
+                (int)g_mood, (int)r);
+  return r;
+}
+
+/* 停手 25 秒 = 这一次互动结束，连摸计数清零 */
+static void bondTick(uint32_t now) {
+  if (g_petStreak && g_lastSeen && (uint32_t)(now - g_lastSeen) > 25000) {
+    g_petStreak = 0;
+  }
+}
+
 static void petReact(uint32_t now, bool head) {
   bool woke = g_asleep;                     // 刚才是不是睡着的
   g_asleep      = false;
@@ -1280,64 +2042,66 @@ static void petReact(uint32_t now, bool head) {
   g_lastPet     = now;                      // 有人来了，困/睡的计时重来
   g_neckPend    = false;                    // 取消还没执行的下一次注视
 
-  uint8_t n = petTally(now);                // 这是这一轮连续摸的第几下
-
   if (woke) {
-    /* 被弄醒：先一惊，再慢慢回神。不笑 —— 刚醒的人不会先笑。 */
+    /* 被弄醒：先一惊，再慢慢回神。不笑 —— 刚醒的人不会先笑。
+       弄醒算一次见面（bondTouch），但不计入"连摸"，因为这是你把它吵醒，
+       不是它愿意被摸。 */
+    bondTouch(now);
     faceSetDir(0, 140.0f);
     faceSetMood(M_STARTLE, 180.0f);
-    g_tiltTgt = (float)constrain(g_tiltHome - 6, g_tiltLo, g_tiltHi);
+    g_tiltTgt = (float)constrain(tiltLook() - 6, g_tiltLo, g_tiltHi);
     g_neckTgt = (float)g_panHome;
     g_gazeAt  = now + 2400;
     Serial.println(head ? "touch head (woke)" : "touch chin (woke)");
-  } else if (n >= 12) {
-    /* 还不松手：真恼了，抖一下 */
-    faceSetMood(M_ANGRY2, 200.0f);
-    g_tiltTgt = (float)constrain(g_tiltHome + 6, g_tiltLo, g_tiltHi);
-    g_neckTgt = (float)g_panHome;
-    g_gazeAt  = now + 1600;
-    Serial.println(head ? "touch head (angry2)" : "touch chin (angry2)");
-  } else if (n >= 8) {
-    /* 第 8 下：生气，不再抬头看你 */
-    faceSetDir(0, 200.0f);
-    faceSetMood(M_ANGRY, 200.0f);
-    g_tiltTgt = (float)constrain(g_tiltHome + 4, g_tiltLo, g_tiltHi);
-    g_neckTgt = (float)g_panHome;
-    g_gazeAt  = now + 1600;
-    Serial.println(head ? "touch head (angry)" : "touch chin (angry)");
-  } else if (n >= 2 && n <= 3) {
-    /* 第 2~3 下：喜欢上了 —— 爱心起来，头往你手上靠。
-       再往下摸就烦了（第 4 下 despise），所以这一段只有两下的窗口。 */
-    faceSetDir(0, 120.0f);
-    faceSetMood(M_LOVE, 320.0f);
-    g_tiltTgt = (float)constrain(g_tiltHome - (head ? 9 : 3), g_tiltLo, g_tiltHi);
-    g_neckTgt = (float)constrain(g_panHome + (head ? 0 : 14), NECK_MIN, NECK_MAX);
-    g_gazeAt  = now + 2400;
-    g_warmAt  = now + 2600;                 // 2.6 秒后开始退：love -> happy -> normal
-    Serial.println(head ? "touch head (love)" : "touch chin (love)");
-  } else if (n >= 4) {
-    /* 第 4 下：第一次不耐烦 —— 不抬头了，眼睛溜走 */
-    if (head) faceSetDir(3, 320.0f);        // 眼睛往右移开，不看你
-    faceSetMood(M_DESPISE, 260.0f);
-    g_tiltTgt = (float)g_tiltHome;
-    g_neckTgt = (float)constrain(g_panHome + 10, NECK_MIN, NECK_MAX);
-    g_gazeAt  = now + 2200;
-    Serial.println(head ? "touch head (despise)" : "touch chin (despise)");
-  } else if (head) {
-    faceSetDir(0, 90.0f);                                   // ① 看你
-    g_tiltTgt  = (float)constrain(g_tiltHome - 12, g_tiltLo, g_tiltHi); // ② 抬头
-    g_neckTgt  = (float)g_panHome;
-    faceSetMood(M_HAPPY, 220.0f);                           // ③ 笑
-    g_gazeAt   = now + 2600;
-    Serial.println("touch head");
   } else {
-    /* 下巴被挠：缩一下、歪头、眯眼。和头顶那套刻意做得不一样 ——
-       摸头是"抬头看你"，挠下巴是"舒服得歪过去"，两种反应不能雷同。 */
-    g_tiltTgt  = (float)constrain(g_tiltHome + 7, g_tiltLo, g_tiltHi);
-    g_neckTgt  = (float)constrain(g_panHome + 18, NECK_MIN, NECK_MAX);
-    faceSetMood(M_SHY, 240.0f);
-    g_gazeAt   = now + 1800;
-    Serial.println("touch chin");
+    /* 反应由"关系底子 + 今天心情"决定，不再是"摸第几下就演第几套"。
+       同一个动作，陌生期和亲密期给的东西完全不同 —— 这才有养成感。 */
+    BondReaction r = (BondReaction)bondPet(head, now);
+    switch (r) {
+      case BR_ANNOYED:
+        /* 连摸 5 下：真恼了，抖一下，头往后躲 */
+        faceSetMood(M_ANGRY2, 200.0f);
+        g_tiltTgt = (float)constrain(tiltLook() + 6, g_tiltLo, g_tiltHi);
+        g_neckTgt = (float)g_panHome;
+        g_gazeAt  = now + 1600;
+        break;
+
+      case BR_STRANGER:
+        /* 底子浅（陌生）：不看你，眼睛溜走 + 嫌弃 */
+        faceSetDir(head ? 3 : 0, 300.0f);
+        faceSetMood(M_DESPISE, 260.0f);
+        g_tiltTgt = tiltLook();
+        g_neckTgt = (float)constrain(g_panHome + 10, NECK_MIN, NECK_MAX);
+        g_gazeAt  = now + 2200;
+        break;
+
+      case BR_LOVE:
+        /* 够熟 + 心情好：脸红、爱心、头主动往你手上靠 */
+        faceSetDir(0, 120.0f);
+        faceSetMood(M_LOVE, 320.0f);
+        g_tiltTgt = (float)constrain(tiltLook() - (head ? 9 : 3), g_tiltLo, g_tiltHi);
+        g_neckTgt = (float)constrain(g_panHome + (head ? 0 : 14), NECK_MIN, NECK_MAX);
+        g_gazeAt  = now + 2400;
+        g_warmAt  = now + 2600;              // 2.6 秒后开始退：love -> happy -> normal
+        break;
+
+      default:
+        /* 一般：摸头就抬头看你笑，挠下巴就舒服得歪过去。
+           两种反应刻意做得不一样，不能雷同。 */
+        if (head) {
+          faceSetDir(0, 90.0f);
+          g_tiltTgt = (float)constrain(tiltLook() - 12, g_tiltLo, g_tiltHi);
+          g_neckTgt = (float)g_panHome;
+          faceSetMood(M_HAPPY, 220.0f);
+          g_gazeAt  = now + 2600;
+        } else {
+          g_tiltTgt = (float)constrain(tiltLook() + 7, g_tiltLo, g_tiltHi);
+          g_neckTgt = (float)constrain(g_panHome + 18, NECK_MIN, NECK_MAX);
+          faceSetMood(M_SHY, 240.0f);
+          g_gazeAt  = now + 1800;
+        }
+        break;
+    }
   }
 
   /* 第 1 下也把温存链起点立好：只摸一下不动它，它自己会笑一会儿再回神。 */
@@ -1347,14 +2111,80 @@ static void petReact(uint32_t now, bool head) {
   if (g_auto) g_nextMood = now + 2200;
 }
 
+/* ==================== 触摸过滤层 ====================
+   2026-11-16 18:2x 加。起因：准备用海绵胶把触摸板贴到头上，用户担心
+   "贴上去会一直感应"。
+
+   TTP223 是最便宜的一档电容触摸，**没有基线跟踪**：上电校准一次，之后
+   介质厚度变了、压力变了、温度变了，它自己不会修。海绵胶厚、有气泡、
+   压力不均，正好把这个缺点放大 —— 输出会在阈值附近抖，表现就是
+   "没人碰，它自己一秒笑一次"。
+
+   换胶是治本（UV 胶点四角，中间悬空）。这一层是止损：装进壳里之后
+   也不至于抽风。四道，全是纯过滤，正常触摸（100ms~1s）一条都碰不到：
+
+     ① 30ms 去抖       连续 3 帧为高才算按下。人手触摸 100ms 以上，感觉不到
+     ② 上电静默        开机那一刻已经是高的，等它掉下来一次才启用
+     ③ 卡住检测        持续高 2 秒 = 压着/贴死，此后不再触发
+     ④ 抖动熔断        3 秒内触发 5 次 = 不是人手，静默 8 秒
+
+   坑：时间戳不能用 `now | 1`。millis() 为偶数时它比 now 大 1ms，下一秒
+   算差值得到 -1，转成 uint32 就变成"四十多万秒前"，立刻误判卡住。
+   这里统一用 `now + 1` 占位 + **有符号**比较。 */
+
+struct TouchCh {
+  uint8_t  lvl;      // 连续高帧数
+  uint32_t hiAt;     // 高电平开始时刻（0 = 当前不是高）
+  bool     stuck;
+  bool     armed;    // 上电时已经高 -> 掉下来一次才置 true
+  uint8_t  burst;    // 3 秒窗口内的触发次数
+  uint32_t burstT;
+  uint32_t muteAt;
+};
+static TouchCh g_tch[2];
+
+static bool touchFilter(int ch, bool raw, uint32_t now) {
+  TouchCh &t = g_tch[ch];
+
+  if (raw) {
+    if (t.lvl < 3) t.lvl++;
+    if (!t.hiAt) t.hiAt = now + 1;                 // +1 占位，别用 0
+
+    if ((int32_t)(now - t.hiAt) > 2000) t.stuck = true;   // ③
+    if (!t.armed) return false;                           // ②
+    if (t.stuck)  return false;                           // ③
+    if ((int32_t)(now - t.muteAt) < 0) return false;      // ④
+    return t.lvl >= 3;                                    // ①
+  }
+
+  t.lvl   = 0;
+  t.hiAt  = 0;
+  t.stuck = false;
+  t.armed = true;                                  // 掉下来过 = 正式启用
+  return false;
+}
+
+static void touchBurstTick(int ch, uint32_t now) {
+  TouchCh &t = g_tch[ch];
+  if (!t.burstT || (int32_t)(now - t.burstT) > 3000) { t.burstT = now + 1; t.burst = 1; }
+  else t.burst++;
+
+  if (t.burst >= 5) {                              // ④ 人手不会 3 秒摸 5 下
+    t.muteAt  = now + 8000;
+    t.burst   = 0;
+    t.burstT  = 0;
+    Serial.println("touch muted (bouncing or stuck)");
+  }
+}
+
 static void handleTouch(uint32_t now) {
-  bool v1 = digitalRead(PIN_TOUCH);    // 头顶
-  bool v2 = digitalRead(PIN_TOUCH2);   // 下巴
+  bool v1 = touchFilter(0, digitalRead(PIN_TOUCH),  now);   // 头顶
+  bool v2 = touchFilter(1, digitalRead(PIN_TOUCH2), now);   // 下巴
 
   /* 彩蛋 A：两块一起按住不放 —— 它"卡住了" */
   if (v1 && v2) {
-    if (!g_eggBothAt) g_eggBothAt = now | 1;
-    else if ((uint32_t)(now - g_eggBothAt) > 1500 && g_moodId != M_GLITCH) {
+    if (!g_eggBothAt) g_eggBothAt = now + 1;
+    else if ((int32_t)(now - g_eggBothAt) > 1500 && g_moodId != M_GLITCH) {
       faceSetMood(M_GLITCH, 1500.0f);
       if (g_auto) g_nextMood = now + 3000;
       g_eggBothAt = 0;
@@ -1365,10 +2195,13 @@ static void handleTouch(uint32_t now) {
     g_eggBothAt = 0;
   }
 
-  /* 彩蛋 B：只按住下巴，一直不松手 —— 它在等你 */
+  /* 彩蛋 B：只按住下巴，一直不松手（真的 5 秒）—— 它在等你。
+     2026-11-16 18:3x 修：这里原来是 `now | 1` + 无符号比较，now 为偶数时
+     时间戳比 now 大 1ms，而主循环一轮不到 1ms，同一毫秒内第二次进来
+     差值变成 4294967295，于是"按一下就死鱼眼"，命中率 50%。 */
   if (v2 && !v1) {
-    if (!g_eggChinAt) g_eggChinAt = now | 1;
-    else if ((uint32_t)(now - g_eggChinAt) > 5000 && g_moodId != M_DEAD) {
+    if (!g_eggChinAt) g_eggChinAt = now + 1;
+    else if ((int32_t)(now - g_eggChinAt) > 5000 && g_moodId != M_DEAD) {
       faceSetMood(M_DEAD, 2800.0f);
       if (g_auto) g_nextMood = now + 4200;
       g_eggChinAt = 0;
@@ -1385,11 +2218,13 @@ static void handleTouch(uint32_t now) {
     g_touchCool = now + 1400;
     g_touchAt   = now;
     g_touch2At  = 0;
+    touchBurstTick(0, now);
     petReact(now, true);
   } else if (v2 && !g_touch2Last && (int32_t)(now - g_touch2Cool) >= 0) {
     g_touch2Cool = now + 1400;
     g_touch2At   = now;
     g_touchAt    = 0;
+    touchBurstTick(1, now);
     petReact(now, false);
   }
   /* 彩蛋 C：头、下巴交替摸（像在逗它）—— 连摸 5 次、4 秒内 */
@@ -1408,12 +2243,12 @@ static void handleTouch(uint32_t now) {
 
   if (g_touchAt && (uint32_t)(now - g_touchAt) > 1300) {     // ④ 头顶回落
     g_touchAt = 0;
-    g_tiltTgt = (float)g_tiltHome;
+    g_tiltTgt = tiltLook();
     if (g_auto) g_nextMood = now + 1800;
   }
   if (g_touch2At && (uint32_t)(now - g_touch2At) > 1100) {   // ④ 下巴回落（快一点，像缩一下就回来了）
     g_touch2At = 0;
-    g_tiltTgt  = (float)g_tiltHome;
+    g_tiltTgt  = tiltLook();
     g_neckTgt  = (float)g_panHome;
     if (g_auto) g_nextMood = now + 1500;
   }
@@ -1425,7 +2260,9 @@ void loop() {
   handleBle();          // 蓝牙来的命令也在主线程执行，跟串口完全同一条路
 
   uint32_t now = millis();
+  handleBootBtn(now);   // 板载 BOOT 键：按一下演一遍"缩眼 + 打字"
   handleTouch(now);     // 摸头：看你→抬头→笑；摸下巴：缩→歪头→眯眼。两个都摸时头顶优先
+  bondTick(now);        // 停手 25 秒 = 这次互动结束，连摸计数清零
 
   /* 手机连上/断开的反应放在主循环做，不在蓝牙回调里做 ——
      回调在另一个任务，直接改表情状态会跟渲染打架。 */
@@ -1451,7 +2288,24 @@ void loop() {
     Serial.println("BLE disconnected");
   }
 
-  autoBehavior(now);
+  /* 全部表情轮播（长按 BOOT 进入）：每 2 秒换一个，25 个循环。
+     2026-12-06 19:5x 按用户要求改成**固定在左上角小眼状态**轮播 ——
+     要看的是"每个表情缩小后长什么样"，不是大眼版。
+     g_zoomIdleAt 保持 0：不然 10 秒超时会把眼睛放大回去。
+     轮播期间不让自动行为插嘴，否则它随手一换就把当前这个盖掉。 */
+  if (g_showAll) {
+    g_zoomTarget = 1.0f;
+    g_zoomIdleAt = 0;
+    if ((int32_t)(now - g_showNext) >= 0) {
+      faceSetMood(g_showIdx, 220.0f);
+      Serial.printf("[show] %2d/%d %s\n", (int)g_showIdx, (int)MOOD_COUNT,
+                    MOOD_NAMES[g_showIdx]);
+      g_showIdx  = (uint8_t)((g_showIdx + 1) % MOOD_COUNT);
+      g_showNext = now + 2000;
+    }
+  } else {
+    autoBehavior(now);
+  }
 
   /* 眼先头后：眼睛已经转过去 100~160ms 了，头才开始跟。
      水平（pan）和竖直（tilt）一起动 —— 以前只动 pan，所以只会左右摆头。 */
@@ -1500,14 +2354,46 @@ void loop() {
     servoWriteDeg(PIN_TILT, (int)lroundf(g_tiltPos));
   }
 
+  /* 聊天时不再闭眼 —— 改成眼睛缩到左上角（2.0 那套），下半屏让给字。
+     animZoomTick 每帧推进缩放，必须放在 faceRender 之前：这一帧的 PX 才是对的。 */
+  animZoomTick(now);
+
   faceRender();
+
+  /* ---- 聊天文字 ----
+     小眼钉在左上角，字从 y=42 往下排 4 行；打完留 4 秒读，然后飘回大眼。
+     2026-12-06 18:5x 补上 2.0 的一个细节：**缩到一半以上才铺字**。
+     不设这个门槛的话，眼睛刚起步、还占着大半屏，第一行字就已经压上去了。 */
+  if (g_chatOn) {
+    zoomEnterChat(now);
+    if (g_zoomT > 0.55f) {                 // 2.0 同款门槛
+      bool typing = drawChatText(now);
+      if (!g_waveListenAt) g_waveListenAt = now;
+      drawWave(now, typing);               // 还在打 = 波形动；打完 = 一条细线
+      if (typing) {
+        g_chatEndAt = now + 4000;
+      } else if (g_chatEndAt && (int32_t)(now - g_chatEndAt) >= 0) {
+        g_chatOn        = false;
+        g_chatEndAt     = 0;
+        g_waveListenAt  = 0;
+        g_typeOn        = false;
+        g_zoomTarget    = 0.0f;   // 飘回大眼
+        g_zoomIdleAt    = 0;
+        faceSetMood(M_NORMAL, 320.0f);
+        g_nextMood = now + 2400;
+        Serial.println("[chat] done, zoom out");
+      }
+    }
+  }
 
   /* 左上角帧率字样：开发期留着看得见性能，正式摆桌上用 f 0 关掉。
      关掉时连 setCursor/printf 都不走，省一点是一点。 */
   if (g_showFps) {
+    /* 2026-11-16 19:35：回退成只有帧率一行。
+       舵机角度 / 芯片温度 / 剩余堆那三行是调试用的，展示时挡眼睛，撤掉。 */
     spr.setTextColor(TFT_WHITE, TFT_BLACK);
     spr.setCursor(2, 2);
-    spr.printf("%2lu fps", (unsigned long)fpsShown);
+    spr.printf("%2lufps", (unsigned long)fpsShown);
   }
 
   spr.pushSprite(0, 0);

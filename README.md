@@ -202,12 +202,53 @@ two joints, and five minutes with a multimeter — total cost under a dollar.
 | `z` | release both servos (you can move the head by hand) |
 | `c` / `c p\|t lo home hi` / `c s` | show limits / change limits / save |
 | `f <0\|1>` | frame counter overlay |
+| `y <text>` | type a line on the panel — no WiFi needed, useful while soldering |
+| `u` / `u <question>` / `u wifi <ssid>\|<password>` / `u clear` | AI: status / ask / store WiFi / forget history |
+| `x [n]` | simulate *n* pats on the head (1..30), for checking the bond curve |
+| `s` | cycle all 25 expressions in the small-eye corner, 2s each |
 | `i` | status: mood, gaze vector, pan, tilt, fps, heap, BLE state |
 | `w` | RF check — scan for WiFi APs |
 | `K` | clear the boot counter and retry Bluetooth after a reboot |
 
 Over BLE it speaks the Nordic UART Service (`6e400001-…`), so any BLE serial terminal works —
 the Android app *Serial Bluetooth Terminal* is the one used here.
+
+## When it talks: the eyes step aside
+
+The eyes can also hold a conversation. 160×128 is not enough for a pair of eyes *and* four
+lines of text at the same size, so when a reply starts the eyes shrink into the top-left corner
+and the text takes the space they left behind. Three details make that read as a decision rather
+than a resize:
+
+- **Whole cells only, but a big step.** The grid goes from 4px to 2px per cell — half the size.
+  Fractional scales blur pixel art, so the options were 4→3, which looks like the eyes were
+  nudged two steps left, and 4→2, which looks like they actually stepped back. 4→2 is what
+  buys the room.
+- **The text waits until they are halfway there.** Starting the first glyph while the eyes are
+  still large reads as a bug, not as a layout.
+- **Gaze amplitude drops to 15% while small.** At full amplitude a small eye twitches; at 15% it
+  still glances around, which is the whole reason to keep it on screen during a conversation.
+
+Chinese is drawn from a 16×16 Unifont bitmap (`firmware/pet_eye/font_bin.h`, 6,883 glyphs,
+about 220KB of flash). At 16px per glyph a 160px line holds nine characters, so a reply is laid
+out nine per line, four lines, then it stays put for four seconds and the eyes float back out.
+
+Replies come from DeepSeek over HTTPS. `u wifi <ssid>|<password>` stores the credentials in NVS,
+`u <question>` asks. Without WiFi the same drawing path is reachable from the serial line
+(`y <text>`) and from the BOOT button, so the firmware can be shown off on a bare board with
+nothing soldered to it.
+
+### The BOOT button does double duty
+
+| Press | Effect |
+|---|---|
+| Short | type one of five demo lines — eyes shrink, text runs, eyes float back |
+| Hold 1s | cycle all 25 expressions **in the small-eye corner**, 2s each |
+| Short again, while cycling | stop |
+
+Two behaviours worth knowing: the pat counter lives in NVS (`bond`), so a reboot does not reset
+how tame the robot thinks you are; and the cycle holds the eyes small for the whole run, because
+the point is to judge every expression at the size it will actually be seen at during a chat.
 
 ## Things that broke
 
@@ -234,8 +275,10 @@ Collected here so nobody has to rediscover them.
 deploy.bat                 double-click installer (wraps deploy.ps1)
 deploy.ps1                 doctor / setup / flash, no IDE required
 web/eyes.html              the whole thing, single file
-firmware/pet_eye/          ESP32-S3 port
-shared/                    servo driver shared by the firmware
+firmware/pet_eye/          ESP32-S3 port, 1.8" 128×160 + two-axis neck
+firmware/pet_eye/font_bin.h  16×16 Unifont bitmap, 6,883 glyphs (~220KB of flash)
+firmware/pet_tv/           same engine on a 2.0" 320×240 panel; adds clock, charge gauge
+shared/                    servo driver shared by both firmwares
 tests/                     renders the mood and gaze sheets from the HTML
 docs/build-guide.md        install and flash, for someone who has never compiled anything
 docs/faq.md                organised by symptom

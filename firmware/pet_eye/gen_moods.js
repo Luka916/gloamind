@@ -6,12 +6,12 @@
 const fs = require('fs');
 const path = require('path');
 
-const cands = ['../../web/eyes.html'];
+const cands = ['../../eyes_v14.html', '../../eyes_v12.html', '../../eyes_v10.html'];
 const htmlPath = cands.map(c => path.join(__dirname, c)).find(p => fs.existsSync(p));
 const outPath = path.join(__dirname, 'moods.h');
 
 if (!fs.existsSync(htmlPath)) {
-  console.error('找不到 ../../web/eyes.html');
+  console.error('找不到 eyes_v14.html / v12 / v10');
   console.error('这个脚本要求网页版和 esp32/pet_eye/ 保持原来的目录关系。');
   process.exit(1);
 }
