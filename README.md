@@ -213,6 +213,21 @@ two joints, and five minutes with a multimeter — total cost under a dollar.
 Over BLE it speaks the Nordic UART Service (`6e400001-…`), so any BLE serial terminal works —
 the Android app *Serial Bluetooth Terminal* is the one used here.
 
+## A second size: the 320×240 TV head
+
+[`firmware/pet_tv`](firmware/pet_tv/) is a second hardware target — a 2.0" ST7789 in landscape,
+with four touch pads (top, bottom, left cheek, right cheek) and a two-axis neck. Touching a cheek
+makes the eyes look that way. It carries the same state-driven renderer, with one key change: the
+cell size `PX` became a runtime variable instead of a compile-time constant, so the eyes can
+shrink and glide into the corner **while still blinking and tracking**, instead of becoming a
+scaled-down still image. That change is what made the talking mode in the paragraph below possible
+at 160×128 as well.
+
+It also carries the animation work: a black-background `WELCOME` boot sequence, and a shutdown
+that dissolves the eyes, types out a Chinese goodbye with uneven human pauses and a blinking
+caret, then collapses to black. The typewriter timing is worth reading about in the
+[firmware README](firmware/pet_tv/README.md).
+
 ## When it talks: the eyes step aside
 
 The eyes can also hold a conversation. 160×128 is not enough for a pair of eyes *and* four
@@ -277,7 +292,8 @@ deploy.ps1                 doctor / setup / flash, no IDE required
 web/eyes.html              the whole thing, single file
 firmware/pet_eye/          ESP32-S3 port, 1.8" 128×160 + two-axis neck
 firmware/pet_eye/font_bin.h  16×16 Unifont bitmap, 6,883 glyphs (~220KB of flash)
-firmware/pet_tv/           same engine on a 2.0" 320×240 panel; adds clock, charge gauge
+firmware/pet_tv/           the same engine on a 2.0" 320×240 panel; four touch pads,
+                           clock / charge screens, boot and shutdown animations
 shared/                    servo driver shared by both firmwares
 tests/                     renders the mood and gaze sheets from the HTML
 docs/build-guide.md        install and flash, for someone who has never compiled anything
