@@ -5,7 +5,7 @@
 <p><strong>Pixel eyes for small screens.</strong><br>
 25 expressions, computed frame by frame — no sprite sheet, no pre-rendered GIF.</p>
 
-<img src="docs/images/demo.gif" width="420" alt="Expressions cycling">
+<img src="docs/images/talking.gif" width="420" alt="The eyes step into the corner while an agent types a reply">
 
 <p><sub>One HTML file in a browser, or an ESP32-S3 driving a 1.8" ST7735S on a two-axis neck.</sub></p>
 
@@ -67,6 +67,10 @@ smoothly, so entering and leaving are both continuous.
 twice as fast. Reading the real interval between frames makes the speed identical everywhere.
 
 ## 25 expressions
+
+<img src="docs/images/expressions.gif" width="420" alt="Ten expressions cycled at the corner size">
+
+At the size they are actually seen during a chat — half the cells, still blinking and tracking:
 
 <img src="docs/images/moods-25.png" width="820" alt="All 25 expressions">
 
@@ -230,6 +234,8 @@ caret, then collapses to black. The typewriter timing is worth reading about in 
 
 ## When it talks: the eyes step aside
 
+<img src="docs/images/talk-still.png" width="480" alt="Small eyes in the corner, English text below, waveform at the bottom">
+
 The eyes can also hold a conversation. 160×128 is not enough for a pair of eyes *and* four
 lines of text at the same size, so when a reply starts the eyes shrink into the top-left corner
 and the text takes the space they left behind. Three details make that read as a decision rather
@@ -252,6 +258,10 @@ Replies come from DeepSeek over HTTPS. `u wifi <ssid>|<password>` stores the cre
 `u <question>` asks. Without WiFi the same drawing path is reachable from the serial line
 (`y <text>`) and from the BOOT button, so the firmware can be shown off on a bare board with
 nothing soldered to it.
+
+The frames above are drawn from the same 16×16 Unifont bitmap and the same cell geometry as the
+firmware — pixel for pixel, not a screen recording. Regenerate them with
+`python tools/make_showcase.py`.
 
 ### The BOOT button does double duty
 
