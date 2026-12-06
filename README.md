@@ -259,9 +259,10 @@ Replies come from DeepSeek over HTTPS. `u wifi <ssid>|<password>` stores the cre
 (`y <text>`) and from the BOOT button, so the firmware can be shown off on a bare board with
 nothing soldered to it.
 
-The frames above are drawn from the same 16×16 Unifont bitmap and the same cell geometry as the
-firmware — pixel for pixel, not a screen recording. Regenerate them with
-`python tools/make_showcase.py`.
+These frames are a direct port of the firmware renderer, not separate artwork: `drawEye()` and
+the tone functions from `pet_face.h`, the `MOOD_TABLE` arrays from `moods.h`, `fontDraw()`,
+`drawChatText()` and `drawWave()` from `pet_eye.ino`, and the glyph bits from `font_bin.h`.
+Regenerate with `python tools/make_showcase.py`.
 
 ### The BOOT button does double duty
 
