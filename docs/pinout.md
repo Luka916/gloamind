@@ -13,7 +13,7 @@ are building a full body.
 | TFT MOSI | 11 | SPI data |
 | TFT CS | 10 | chip select |
 | TFT DC | 9 | data / command |
-| TFT RES | 8 | reset |
+| TFT RES | **18** | reset. Moved here from 8 — see the note below |
 | TFT BLK | 7 | backlight, PWM-able. Tie to 3V3 if you never dim it |
 
 ## Adding the neck
@@ -21,9 +21,15 @@ are building a full body.
 | Function | GPIO | Note |
 |---|---|---|
 | Servo PAN (horizontal) | **14** | 50Hz, 30°–150°, 90° = straight ahead |
-| Servo TILT (vertical) | **18** | 50Hz, **23° / 62° / 118°** — see below |
+| Servo TILT (vertical) | **8** | 50Hz, **23° / 62° / 118°** — see below |
 | Touch, head (TTP223) | **13** | 3.3V supply, digital in, active high |
 | Touch, chin (TTP223) | **17** | second pad; looks up vs. squints, so the robot knows where it was touched |
+
+**RES and TILT are swapped.** On the reference build the panel's RES pad ended up routed to
+GPIO 18, which used to be TILT. Instead of re-soldering the ribbon, the firmware took 18 for
+reset and moved TILT to GPIO 8. Neither pin is a strapping pin, so nothing else changes. If your
+unit still has RES on 8, just set `PIN_RST 8` and `PIN_TILT 18` and you are back on the old
+wiring — the sketch does not care which of the two it uses, only that the numbers match the wires.
 
 **TILT angles are inverted on purpose:** a larger number means further *down*.
 Calibrated travel on the reference build: 23° looks up, 62° is level, 118° looks down.
@@ -95,7 +101,7 @@ digital IOs for two pins — fine for buttons and LEDs, useless for motor PWM.
 #define TFT_SCLK 12
 #define TFT_CS   10
 #define TFT_DC    9
-#define TFT_RST   8
+#define TFT_RST  18
 
 #define LOAD_GLCD
 #define USE_HSPI_PORT

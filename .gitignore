@@ -20,3 +20,13 @@ tests/.profile/
 
 # installer scratch (deploy.ps1)
 .tools/
+
+# source fonts — font_bin.h is generated from these, keep the header, drop the 11MB source
+*.bdf
+*.bdf.gz
+
+# local snapshots taken before risky edits
+*.bak
+*.v10bak
+_bak_*/
+_backup*/
