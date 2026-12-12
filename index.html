@@ -1,0 +1,1367 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>Gloamind — pixel eyes for small screens</title>
+<style>
+  :root{
+    --bg:#0a0e0c;
+    --bg-2:#0d1210;
+    --panel:rgba(16,22,19,0.62);
+    --panel-solid:#111815;
+    --line:rgba(255,255,255,0.09);
+    --line-soft:rgba(255,255,255,0.06);
+    --green:#3dff7a;
+    --green-dim:rgba(61,255,122,0.16);
+    --text:#e6ece9;
+    --muted:#9aa8a2;
+    --mono:ui-monospace,"SF Mono","Cascadia Code",Consolas,"Fira Code",monospace;
+    --sans:-apple-system,system-ui,"Segoe UI",Roboto,"Helvetica Neue",Arial,sans-serif;
+  }
+  *{box-sizing:border-box;margin:0;padding:0}
+  html{scroll-behavior:smooth}
+  body{
+    background:var(--bg);
+    color:var(--text);
+    font-family:var(--sans);
+    line-height:1.6;
+    -webkit-font-smoothing:antialiased;
+    overflow-x:hidden;
+  }
+  section{scroll-margin-top:84px}
+  a{color:var(--green);text-decoration:none}
+  a:hover{text-decoration:underline}
+  img{max-width:100%;display:block}
+
+  /* backdrop texture: faint grid plus two fixed green glows */
+  body::before{
+    content:"";position:fixed;inset:0;z-index:-2;
+    background:
+      radial-gradient(620px 420px at 18% 12%, rgba(61,255,122,0.10), transparent 60%),
+      radial-gradient(560px 400px at 86% 70%, rgba(61,255,122,0.07), transparent 60%),
+      var(--bg);
+  }
+  body::after{
+    content:"";position:fixed;inset:0;z-index:-1;
+    background-image:
+      linear-gradient(rgba(255,255,255,0.045) 1px, transparent 1px),
+      linear-gradient(90deg, rgba(255,255,255,0.045) 1px, transparent 1px);
+    background-size:44px 44px;
+    mask-image:radial-gradient(ellipse at 50% 0%, #000 30%, transparent 80%);
+  }
+
+  /* nav: sticky, not fixed */
+  nav{
+    position:sticky;top:0;z-index:50;
+    background:rgba(12,17,15,0.72);
+    -webkit-backdrop-filter:blur(16px) saturate(1.3);
+    backdrop-filter:blur(16px) saturate(1.3);
+    border-bottom:1px solid var(--line-soft);
+  }
+  .nav-inner{
+    max-width:1080px;margin:0 auto;padding:14px 24px;
+    display:flex;align-items:center;gap:28px;
+  }
+  .brand{font-family:var(--mono);font-weight:700;font-size:17px;color:var(--text);letter-spacing:0.5px}
+  .brand span{color:var(--green)}
+  .nav-links{display:flex;gap:22px;margin-left:auto;flex-wrap:wrap}
+  .nav-links a{color:var(--muted);font-size:14px}
+  .nav-links a:hover{color:var(--text);text-decoration:none}
+
+  .wrap{max-width:1080px;margin:0 auto;padding:0 24px}
+
+  /* hero */
+  .hero{padding:72px 0 56px}
+  .hero-grid{display:grid;grid-template-columns:1.05fr 0.95fr;gap:44px;align-items:center}
+  .kicker{font-family:var(--mono);font-size:12px;color:var(--green);letter-spacing:1.5px;text-transform:uppercase;margin-bottom:18px}
+  h1{font-size:42px;line-height:1.15;font-weight:800;letter-spacing:-0.5px;margin-bottom:18px}
+  h1 span{color:var(--green)}
+  .hero p.lead{color:var(--muted);font-size:17px;max-width:44ch;margin-bottom:28px}
+  .cta-row{display:flex;gap:14px;flex-wrap:wrap}
+  .btn{
+    display:inline-block;padding:11px 20px;border-radius:12px;font-size:14px;font-weight:600;
+    border:1px solid transparent;cursor:pointer;transition:transform .18s ease-out,border-color .18s ease-out,background-color .18s ease-out;
+  }
+  .btn-primary{background:var(--green);color:#06130a}
+  .btn-primary:hover{transform:translateY(-2px);text-decoration:none}
+  .btn-ghost{background:transparent;border-color:var(--line);color:var(--text)}
+  .btn-ghost:hover{transform:translateY(-2px);border-color:rgba(61,255,122,0.35);text-decoration:none}
+
+  .eye-panel{
+    background:var(--panel);
+    -webkit-backdrop-filter:blur(14px) saturate(1.25);
+    backdrop-filter:blur(14px) saturate(1.25);
+    border:1px solid var(--line);border-radius:16px;padding:18px;
+  }
+  .eye-frame{position:relative;border-radius:10px;overflow:hidden;background:#000803}
+  canvas{width:100%;height:auto;display:block;image-rendering:pixelated;image-rendering:crisp-edges}
+  .eye-caption{font-family:var(--mono);font-size:12px;color:var(--muted);margin-top:12px;display:flex;justify-content:space-between;gap:10px}
+
+  /* section headings */
+  section.block{padding:64px 0}
+  .sec-head{margin-bottom:34px}
+  .sec-head h2{font-size:28px;font-weight:700;letter-spacing:-0.3px;margin-bottom:10px}
+  .sec-head p{color:var(--muted);max-width:60ch}
+  .sec-tag{font-family:var(--mono);font-size:12px;color:var(--green);letter-spacing:1.5px;text-transform:uppercase;margin-bottom:10px}
+
+  /* feature cards */
+  .cards{display:grid;grid-template-columns:repeat(4,1fr);gap:18px}
+  .card{
+    background:var(--panel);
+    -webkit-backdrop-filter:blur(14px) saturate(1.25);
+    backdrop-filter:blur(14px) saturate(1.25);
+    border:1px solid var(--line);border-radius:14px;padding:22px;
+    transition:transform .18s ease-out,border-color .18s ease-out;
+  }
+  .card:hover{transform:translateY(-3px);border-color:rgba(61,255,122,0.28)}
+  .card h3{font-size:16px;font-weight:600;margin-bottom:10px}
+  .card p{color:var(--muted);font-size:14px}
+  .card .num{font-family:var(--mono);font-size:12px;color:var(--green);margin-bottom:12px;display:block}
+
+  /* gallery */
+  .gallery-top{display:grid;grid-template-columns:1.35fr 1fr;gap:22px;align-items:stretch;margin-bottom:26px}
+  .sheet{background:var(--panel);border:1px solid var(--line);border-radius:14px;padding:16px}
+  .sheet img{border-radius:8px;width:100%}
+  .sheet figcaption,.fig figcaption{font-family:var(--mono);font-size:12px;color:var(--muted);margin-top:12px}
+  .mood-grid{display:flex;flex-wrap:wrap;gap:8px;align-content:flex-start}
+  .mood-btn{
+    font-family:var(--mono);font-size:12.5px;color:var(--muted);
+    background:transparent;border:1px solid var(--line);border-radius:10px;
+    padding:8px 12px;cursor:pointer;transition:border-color .18s ease-out,color .18s ease-out,background-color .18s ease-out;
+  }
+  .mood-btn:hover{border-color:rgba(61,255,122,0.35);color:var(--text)}
+  .mood-btn.on{background:var(--green-dim);border-color:rgba(61,255,122,0.45);color:var(--green)}
+
+  /* implementation */
+  .impl-grid{display:grid;grid-template-columns:1fr 1fr;gap:22px;margin-bottom:22px}
+  .fig{background:var(--panel);border:1px solid var(--line);border-radius:14px;padding:18px}
+  .fig img{border-radius:8px;width:100%}
+  .detail{background:var(--panel);border:1px solid var(--line);border-radius:14px;padding:22px}
+  .detail h3{font-size:16px;font-weight:600;margin-bottom:10px}
+  .detail p{color:var(--muted);font-size:14px;margin-bottom:12px}
+  .card,.detail,.fig,.demo-card,.sheet,.eye-panel{min-width:0}
+  .cards,.impl-grid,.gallery-top,.gaze-row,.hw-grid,.demo-grid{min-width:0}
+  pre{white-space:pre;overflow-x:auto}
+  .hw-table{display:block;overflow-x:auto}
+  .hw-table td:first-child{white-space:normal}
+  .gaze-row{display:grid;grid-template-columns:1.1fr 0.9fr;gap:22px;align-items:center}
+  .gaze-list{list-style:none}
+  .gaze-list li{padding:10px 0;border-bottom:1px solid var(--line-soft);color:var(--muted);font-size:14px}
+  .gaze-list li:last-child{border-bottom:none}
+  .gaze-list b{color:var(--text);font-weight:600}
+  .gaze-list code{font-family:var(--mono);color:var(--green);font-size:12.5px}
+
+  /* demo */
+  .demo-grid{display:grid;grid-template-columns:repeat(3,1fr);gap:18px}
+  .demo-card{background:var(--panel);border:1px solid var(--line);border-radius:14px;padding:16px}
+  .demo-card .frame{border-radius:8px;overflow:hidden;background:#000803}
+  .demo-card img,.demo-card video{width:100%;display:block}
+  .demo-card figcaption{font-family:var(--mono);font-size:12px;color:var(--muted);margin-top:12px;line-height:1.5}
+
+  /* hardware */
+  .hw-grid{display:grid;grid-template-columns:1fr 1fr;gap:22px;align-items:start}
+  .hw-table{width:100%;border-collapse:collapse;background:var(--panel);border:1px solid var(--line);border-radius:14px;overflow:hidden}
+  .hw-table th,.hw-table td{padding:14px 16px;text-align:left;font-size:14px;border-bottom:1px solid var(--line-soft)}
+  .hw-table th{font-family:var(--mono);font-size:12px;color:var(--green);text-transform:uppercase;letter-spacing:1px;font-weight:600}
+  .hw-table td:first-child{font-family:var(--mono);color:var(--text);white-space:nowrap}
+  .hw-table td{color:var(--muted)}
+  .hw-table tr:last-child td{border-bottom:none}
+
+  /* footer */
+  footer{border-top:1px solid var(--line-soft);padding:36px 0;margin-top:40px}
+  .foot-inner{display:flex;justify-content:space-between;align-items:center;gap:18px;flex-wrap:wrap}
+  .foot-inner p{color:var(--muted);font-size:13px}
+  .foot-links{display:flex;gap:20px;font-size:13px}
+
+  /* reveal on scroll */
+  .reveal{opacity:0;transform:translateY(18px);transition:opacity .38s ease-out,transform .38s ease-out}
+  .reveal.in{opacity:1;transform:none}
+
+  @media (prefers-reduced-motion: reduce){
+    html{scroll-behavior:auto}
+    .reveal{opacity:1;transform:none;transition:none}
+    .card,.btn,.btn-ghost,.mood-btn{transition:none}
+  }
+
+  /* responsive */
+  @media (max-width:960px){
+    .hero-grid,.gallery-top,.impl-grid,.gaze-row,.hw-grid{grid-template-columns:1fr}
+    .cards{grid-template-columns:repeat(2,1fr)}
+    .demo-grid{grid-template-columns:1fr}
+    h1{font-size:32px}
+    .nav-links{gap:16px}
+  }
+  @media (max-width:560px){
+    .cards{grid-template-columns:1fr}
+    .nav-inner{gap:14px}
+    .nav-links{display:none}
+  }
+</style>
+</head>
+<body>
+
+<nav>
+  <div class="nav-inner">
+    <div class="brand">Glo<span>amind</span></div>
+    <div class="nav-links">
+      <a href="#features">Features</a>
+      <a href="#expressions">Expressions</a>
+      <a href="#implementation">Implementation</a>
+      <a href="#hardware">Hardware</a>
+      <a href="#source">Source</a>
+    </div>
+  </div>
+</nav>
+
+<header class="hero">
+  <div class="wrap hero-grid">
+    <div>
+      <div class="kicker">Browser engine · single file · no dependencies</div>
+      <h1>Pixel eyes for <span>small screens</span>.</h1>
+      <p class="lead">Two green bars on a black screen. Every frame is computed from a small amount of state — eyelid opening, pupil offset, breathing brightness, mood blending. Nothing is played back from a sprite sheet or a GIF.</p>
+      <div class="cta-row">
+        <a class="btn btn-primary" href="#expressions">View expressions</a>
+        <a class="btn btn-ghost" href="https://github.com/Luka916/gloamind" target="_blank" rel="noopener">Source on GitHub</a>
+      </div>
+    </div>
+    <div class="eye-panel reveal">
+      <div class="eye-frame">
+        <canvas id="heroCanvas" width="560" height="448" aria-label="Interactive eyes that follow the mouse"></canvas>
+      </div>
+      <div class="eye-caption">
+        <span>move the pointer — the pupils follow</span>
+        <span>560 × 448</span>
+      </div>
+    </div>
+  </div>
+</header>
+
+<section id="features" class="block">
+  <div class="wrap">
+    <div class="sec-head reveal">
+      <div class="sec-tag">How it works</div>
+      <h2>Four things the renderer does</h2>
+      <p>Each card is a mechanism in the code, not a feature list. The same engine runs in the browser and on the ESP32-S3 firmware.</p>
+    </div>
+    <div class="cards">
+      <div class="card reveal">
+        <span class="num">01</span>
+        <h3>State, not a timeline</h3>
+        <p>Each frame derives from eyelid opening, pupil offset and mood blend. A pat mid-blink eases into a happy squint instead of finishing the blink first.</p>
+      </div>
+      <div class="card reveal">
+        <span class="num">02</span>
+        <h3>Positions resolve to one pixel</h3>
+        <p>The grid stays 14px per cell, but the offset is multiplied before rounding, so movement lands on a screen pixel rather than a whole cell.</p>
+      </div>
+      <div class="card reveal">
+        <span class="num">03</span>
+        <h3>Animation runs on elapsed time</h3>
+        <p>The loop reads the real interval between frames. Speed stays the same on a 60Hz panel and a 120Hz screen.</p>
+      </div>
+      <div class="card reveal">
+        <span class="num">04</span>
+        <h3>25 expressions plus gaze</h3>
+        <p>Idles rotate on their own; triggered moods fire on a real event and never play at random. Twelve gaze directions keep the eyes looking off centre.</p>
+      </div>
+    </div>
+  </div>
+</section>
+
+<section id="expressions" class="block">
+  <div class="wrap">
+    <div class="sec-head reveal">
+      <div class="sec-tag">Expressions</div>
+      <h2>The 25 moods</h2>
+      <p>The sheet is rendered straight out of web/eyes.html by tests/gen_sheets.py, so it cannot drift from the code. Pick a name to switch the engine below.</p>
+    </div>
+
+    <div class="gallery-top reveal">
+      <figure class="sheet">
+        <img src="assets/images/moods-25.png" alt="All 25 expressions rendered from the browser engine">
+        <figcaption>moods-25.png — generated from the HTML renderer, not separate artwork</figcaption>
+      </figure>
+      <div class="eye-panel">
+        <div class="eye-frame">
+          <canvas id="galleryCanvas" width="560" height="448" aria-label="Expression preview canvas"></canvas>
+        </div>
+        <div class="eye-caption">
+          <span>click a mood to switch</span>
+          <span id="moodName">normal</span>
+        </div>
+        <div class="mood-grid" id="moodGrid" style="margin-top:14px">
+          <button class="mood-btn on" data-m="normal">normal</button>
+          <button class="mood-btn" data-m="blink">blink</button>
+          <button class="mood-btn" data-m="happy">happy</button>
+          <button class="mood-btn" data-m="surprise">surprise</button>
+          <button class="mood-btn" data-m="rainbow">rainbow</button>
+          <button class="mood-btn" data-m="shy">shy</button>
+          <button class="mood-btn" data-m="smug">smug</button>
+          <button class="mood-btn" data-m="confused">confused</button>
+          <button class="mood-btn" data-m="wink">wink</button>
+          <button class="mood-btn" data-m="peek">peek</button>
+          <button class="mood-btn" data-m="angry">angry</button>
+          <button class="mood-btn" data-m="despise">despise</button>
+          <button class="mood-btn" data-m="cry">cry</button>
+          <button class="mood-btn" data-m="love">love</button>
+          <button class="mood-btn" data-m="speechless">speechless</button>
+          <button class="mood-btn" data-m="think">think</button>
+          <button class="mood-btn" data-m="dizzy">dizzy</button>
+          <button class="mood-btn" data-m="sleep">sleep</button>
+          <button class="mood-btn" data-m="startle">startle</button>
+          <button class="mood-btn" data-m="angry2">angry2</button>
+          <button class="mood-btn" data-m="nono">nono</button>
+          <button class="mood-btn" data-m="nonoBlink">nonoBlink</button>
+          <button class="mood-btn" data-m="dead">dead</button>
+          <button class="mood-btn" data-m="nod">nod</button>
+          <button class="mood-btn" data-m="glitch">glitch</button>
+        </div>
+      </div>
+    </div>
+  </div>
+</section>
+
+<section id="implementation" class="block">
+  <div class="wrap">
+    <div class="sec-head reveal">
+      <div class="sec-tag">Implementation details</div>
+      <h2>Three details that keep it from reading as a robot</h2>
+      <p>Each one is small. Leaving any of them out is visible immediately.</p>
+    </div>
+
+    <div class="impl-grid">
+      <figure class="fig reveal">
+        <img src="assets/images/smooth-curve.png" alt="Stepped motion compared with continuous motion during a pan">
+        <figcaption>smooth-curve.png — stepped positions against continuous positions on 32 pan sample points</figcaption>
+      </figure>
+      <div class="detail reveal">
+        <h3>1. Positions resolve to 1 pixel, not 1 cell</h3>
+        <p>The obvious implementation multiplies the cell by 14, which quantises every movement to 14px and makes the eyes hop. The grid stays; the pixel conversion happens after the offset:</p>
+        <pre>x = Math.round((cell + dx) * P)</pre>
+        <p>Measured on 32 sample points during a pan: 3 of 32 showed movement before, 32 of 32 after.</p>
+      </div>
+    </div>
+
+    <div class="impl-grid">
+      <div class="detail reveal">
+        <h3>2. Switching expressions never teleports</h3>
+        <p>While thinking, the eyes swing left and right. Switching away mid-swing drops the swing phase, so the eyes snap back toward centre first — up to 2.5 cells, 35px on screen. The fix bakes the phase into the transition start, so the new expression picks up from wherever the eyes currently are:</p>
+        <pre>k = (1 - cos((frame - enterFrame) / 14)) / 2</pre>
+      </div>
+      <div class="detail reveal">
+        <h3>3. Animation runs on elapsed time, not frame count</h3>
+        <p>A hard-coded <code style="font-family:var(--mono);color:var(--green)">dt = 1000/60</code> looks harmless until the page runs on a 120Hz display, where everything runs twice as fast. Reading the real interval between frames makes the speed identical on any screen.</p>
+      </div>
+    </div>
+
+    <div class="gaze-row">
+      <figure class="fig reveal">
+        <img src="assets/images/gaze-directions.png" alt="Thirteen discrete gaze directions on a clock face">
+        <figcaption>gaze-directions.png — 12 directions plus centre, generated by tests/gen_sheets.py</figcaption>
+      </figure>
+      <ul class="gaze-list reveal">
+        <li><b>Eye lands first, head follows</b> after 100–160ms, padded for servo inertia; biology moves in 20–40ms.</li>
+        <li><b>Small targets move only the eye</b>; the head joins above roughly 7 degrees.</li>
+        <li><b>Duration scales with amplitude</b>: <code>70 + 11 × cells</code> milliseconds.</li>
+        <li><b>Dwell time is skewed</b>, 0.7–2.4s, the sum of three randoms rather than a fixed interval.</li>
+        <li><b>It breathes when idle</b>: a 1.2 degree sine on a 4 second period.</li>
+      </ul>
+    </div>
+  </div>
+</section>
+
+<section id="demo" class="block">
+  <div class="wrap">
+    <div class="sec-head reveal">
+      <div class="sec-tag">Demo</div>
+      <h2>Frames from the firmware renderer</h2>
+      <p>These frames are a direct port of the firmware renderer, not separate artwork. Regenerate them with tools/make_showcase.py.</p>
+    </div>
+    <div class="demo-grid">
+      <figure class="demo-card reveal">
+        <div class="frame"><img src="assets/images/talking.gif" alt="Eyes shrink into the corner while a reply and waveform run"></div>
+        <img src="assets/images/talk-still.png" alt="Still frame: small eyes in the corner, text below, waveform at the bottom" style="margin-top:10px;border-radius:8px">
+        <figcaption>talking.gif — reply starts, eyes step aside to the top-left corner, text and waveform fill the space. The still frame shows the same layout at rest.</figcaption>
+      </figure>
+      <figure class="demo-card reveal">
+        <div class="frame"><img src="assets/images/expressions.gif" alt="Ten expressions cycled at the corner size"></div>
+        <figcaption>expressions.gif — expressions cycled at the small corner size, still blinking and tracking.</figcaption>
+      </figure>
+      <figure class="demo-card reveal">
+        <div class="frame"><img src="assets/images/demo.gif" alt="Main demonstration of the eyes"></div>
+        <figcaption>demo.gif — main demo of the rendered face.</figcaption>
+      </figure>
+    </div>
+  </div>
+</section>
+
+<section id="hardware" class="block">
+  <div class="wrap">
+    <div class="sec-head reveal">
+      <div class="sec-tag">Hardware target</div>
+      <h2>The ESP32-S3 build</h2>
+      <p>firmware/pet_eye is a line-for-line port to C++ for the board below. Same maths, same shapes, same timing.</p>
+    </div>
+    <div class="hw-grid">
+      <table class="hw-table reveal">
+        <thead>
+          <tr><th>Part</th><th>Model</th><th>Note</th></tr>
+        </thead>
+        <tbody>
+          <tr><td>MCU</td><td>ESP32-S3-WROOM-1 N16R8</td><td>16MB flash, 8MB octal PSRAM</td></tr>
+          <tr><td>Panel</td><td>1.8" ST7735S</td><td>8-pin SPI; firmware renders landscape 160 × 128</td></tr>
+          <tr><td>Servos</td><td>2 × SG90-class</td><td>pan and tilt, each on its own 5V rail</td></tr>
+          <tr><td>Touch</td><td>TTP223</td><td>one pad on top of the head</td></tr>
+        </tbody>
+      </table>
+      <figure class="fig reveal">
+        <img src="assets/images/servo-smoothness.png" alt="Four command strategies for the same 60 degree servo turn">
+        <figcaption>servo-smoothness.png — 1 degree per 20ms at 50Hz is the measured sweet spot; below that the dead zone only adds delay and one bump.</figcaption>
+      </figure>
+    </div>
+  </div>
+</section>
+
+<footer id="source">
+  <div class="wrap foot-inner">
+    <p>MIT License — use it, change it, sell it, keep the notice.</p>
+    <div class="foot-links">
+      <a href="https://github.com/Luka916/gloamind" target="_blank" rel="noopener">GitHub</a>
+      <a href="https://github.com/Luka916/gloamind/blob/main/LICENSE" target="_blank" rel="noopener">License</a>
+      <p>Copyright 2026 Luka916</p>
+    </div>
+  </div>
+</footer>
+
+<script>
+(function(){
+  "use strict";
+
+  function makeEngine(canvas, opts){
+    const followMouse = !!(opts && opts.followMouse);
+    const ctx = canvas.getContext('2d');
+
+    // internal 560x448, 14px per cell; offsets resolve to a single pixel
+    const P = 14, W = 40*P, H = 32*P, COLS = 12;
+    const S = P/4; // pixel scale relative to the original 160x128 build; decor bitmaps scale with it
+
+    const THEME = {
+      eye:    { h:146, s:100, l:56 },
+      glow:   { h:146, s:100, l:92 },
+      icon:   { h:146, s:100 },
+      heart:  ['#ff7ca6','#ff4d7d','#ffb3cc','#ffd9e6','#ff8fb4','#5cff92'],
+      blush:  [255,118,164],
+      tear:   [120,205,245],
+      tearHi: [190,245,255],
+      exclaim:[255,228,120],
+      burst:  [255,84,56],
+      dead:   [150,150,150],
+      base:   '#000803'
+    };
+    let EYE_BASE = THEME.base;
+    const rgba_ = (c,a)=>`rgba(${c[0]},${c[1]},${c[2]},${a})`;
+
+    // offscreen copy for glitch slices: drawing a canvas onto itself can leave dirty streaks where source and target overlap
+    const glCanvas = document.createElement('canvas');
+    glCanvas.width = W; glCanvas.height = H;
+    const glCtx = glCanvas.getContext('2d');
+
+    function rnd(x){ const s = Math.sin(x*127.1 + 0.7)*43758.5453; return s - Math.floor(s); }
+
+    const EYE_CX = { L:14, R:26 };
+    const EYE_CY = 16;
+
+    // ---- shape helpers ----
+    const inW = (i,w)=> Math.abs(i-5.5) < w/2 - 0.001;
+
+    function mk(tf,bf){
+      const top=[],bot=[];
+      for(let i=0;i<COLS;i++){ top.push(tf(i)); bot.push(bf(i)); }
+      return {top,bot};
+    }
+    function solid(w,h,dy=0){
+      return mk(
+        i=> inW(i,w) ? (-h/2+dy) : 99,
+        i=> inW(i,w) ? ( h/2+dy) : -99
+      );
+    }
+    function cap(w,h,cw,ch,dy=0){
+      return mk(
+        i=> !inW(i,w) ? 99 : (inW(i,cw) ? (-h/2+dy) : (-h/2+ch+dy)),
+        i=> !inW(i,w) ? -99 : ( h/2+dy)
+      );
+    }
+    function wedge(w,h,slope,dy=0){
+      return mk(
+        i=> inW(i,w) ? (-h/2+dy+slope*(i-5.5)) : 99,
+        i=> inW(i,w) ? ( h/2+dy) : -99
+      );
+    }
+    function droop(w,dy=0){
+      return mk(
+        i=> inW(i,w) ? (-7+dy) : 99,
+        i=> inW(i,w) ? (3+5*(1-Math.abs(i-5.5)/3.2)+dy) : -99
+      );
+    }
+    function pair(L,R,opt={}){
+      return {L, R, dx:opt.dx||0, dy:opt.dy||0, lx:opt.lx||0, rx:opt.rx||0,
+              ldy:opt.ldy||0, rdy:opt.rdy||0, decor:opt.decor||null};
+    }
+    function sym(s,opt={}){ return pair(s,s,opt); }
+
+    const CAP_EYE = ()=> cap(6,14,4,3);
+    const EMPTY_EYE = ()=> mk(()=>99, ()=>-99);
+
+    const MOODS = {
+      normal:     sym(solid(6,14)),
+      blink:      sym(solid(6,1,-0.5)),
+      happy:      sym(CAP_EYE()),
+      surprise:   pair(solid(8,24), solid(8,24), {lx:-1, rx:1}),
+      rainbow:    sym(solid(6,14), {decor:'rainbow'}),
+      shy:        pair(solid(5,11), solid(5,11), {lx:0.6, rx:-0.6, decor:'shy'}),
+      smug:       pair(solid(6,13), solid(6,10), {ldy:-0.9, rdy:0.9, decor:'smug'}),
+      confused:   pair(solid(7,12), solid(5,10), {lx:-0.4, rx:0.4, decor:'confused'}),
+      wink:       pair(solid(6,14), solid(6,14), {decor:'wink'}),
+      peek:       pair(solid(6,14), solid(6,14), {decor:'peek'}),
+      angry:      pair(wedge(6,10, 0.64), wedge(6,10,-0.64)),
+      despise:    pair(wedge(6,10, 0.62), wedge(6,10, 0.62)),
+      cry:        pair(droop(6), droop(6), {decor:'tear'}),
+      love:       sym(CAP_EYE(), {decor:'hearts'}),
+      speechless: pair(solid(6,10), solid(6,10), {decor:'sweat'}),
+      think:      pair(solid(6,11,-2), solid(6,6,-2), {dy:-1, decor:'swap'}),
+      dizzy:      pair(solid(6,9), solid(6,9), {decor:'shake'}),
+      sleep:      pair(solid(6,1,-0.5), solid(6,1,-0.5), {decor:'zzz'}),
+      startle:    pair(solid(8,26), solid(8,26), {lx:-1, rx:1, decor:'jblob'}),
+      angry2:     pair(wedge(6,10, 0.64), wedge(6,10,-0.64), {decor:'shake'}),
+      nono:       pair(solid(6,9), solid(6,9), {dy:0.4, decor:'nono'}),
+      nonoBlink:  pair(solid(6,1,-0.5), solid(6,1,-0.5), {decor:'nonoBlink'}),
+      dead:       pair(EMPTY_EYE(), EMPTY_EYE(), {decor:'dead'}),
+      nod:        pair(solid(6,13), solid(6,13), {decor:'nod'}),
+      glitch:     pair(solid(6,13), solid(6,13), {decor:'glitch'})
+    };
+
+    const THINK_A = pair(solid(6,11,-2), solid(6,6,-2), {dy:-1});
+    const THINK_B = pair(solid(6,6,-2), solid(6,11,-2), {dy:-1});
+
+    const DIR_AMP_DEF   = 6.5;
+    const DIR_AMP_DECOR = 4.0;
+    const DIR_AMP_PEEK  = 6.0;
+    const DIR_AMP_BIG   = 2.8;
+    const DECOR_MOODS = new Set(['cry','shy','speechless','confused','sleep','think']);
+    function dirAmp(){
+      if(moodName==='surprise' || moodName==='startle') return DIR_AMP_BIG;
+      if(moodName==='peek')     return DIR_AMP_PEEK;
+      if(DECOR_MOODS.has(moodName)) return DIR_AMP_DECOR;
+      return DIR_AMP_DEF;
+    }
+
+    // neck follow is fixed at centre in this page; the offset function stays so amplitude math matches the source
+    const NECK_GAIN = 0.15, NECK_REACH = 25, NECK_MAX = 2.2, DIR_BUDGET = 6.5;
+    let neckPan = 0;
+    function neckEyeOffset(baseDx){
+      const w = 1/(1 + (neckPan*neckPan)/(NECK_REACH*NECK_REACH));
+      const own = (DECOR_MOODS.has(moodName) || moodName==='peek' || moodName==='surprise') ? 0.35 : 1;
+      let off = neckPan * NECK_GAIN * w * own;
+      off = Math.max(-NECK_MAX, Math.min(NECK_MAX, off));
+      if(Math.abs(baseDx + off) > DIR_BUDGET) off = 0;
+      return off;
+    }
+
+    // ---- state ----
+    const state = { blinkOn:true, after:true, heart:true, zzz:true, sweat:true, swapThink:true,
+                    qmark:true, dots:true, exclam:true, lum:100 };
+    let dur = 260;
+
+    let curMood = cloneMOOD(MOODS.normal);
+    let tgtMood = cloneMOOD(MOODS.normal);
+    let moodT = 1, moodName = 'normal';
+
+    let curDir = [0,0], tgtDir = [0,0], dirT = 1;
+    let curAmp = 3.2, tgtAmp = 3.2;
+    let blinkAmt = 0, blinkPhase = -1, nextBlink = 200, doubleBlink = 0;
+    let winkHold = 0, winkGoal = 0;
+    let thinkEnter = null, swFix = null, qEnter = null, jbEnter = null;
+    let exEnter = null, startleT = null, nonoT = null, nodT = null;
+    let shakeMix = 0, exSpring = 0;
+    let peekOff = 0, peekEnter = null;
+
+    function cloneMOOD(m){
+      return {
+        L:{top:m.L.top.slice(), bot:m.L.bot.slice()},
+        R:{top:m.R.top.slice(), bot:m.R.bot.slice()},
+        dx:m.dx, dy:m.dy, lx:m.lx, rx:m.rx, ldy:m.ldy||0, rdy:m.rdy||0, decor:m.decor
+      };
+    }
+    function lerpArr(a,b,k){ const o=new Array(a.length); for(let i=0;i<a.length;i++) o[i]=a[i]+(b[i]-a[i])*k; return o; }
+    function lerpMOOD(A,B,k){
+      return {
+        L:{top:lerpArr(A.L.top,B.L.top,k), bot:lerpArr(A.L.bot,B.L.bot,k)},
+        R:{top:lerpArr(A.R.top,B.R.top,k), bot:lerpArr(A.R.bot,B.R.bot,k)},
+        dx:A.dx+(B.dx-A.dx)*k, dy:A.dy+(B.dy-A.dy)*k,
+        lx:A.lx+(B.lx-A.lx)*k, rx:A.rx+(B.rx-A.rx)*k,
+        ldy:A.ldy+(B.ldy-A.ldy)*k, rdy:A.rdy+(B.rdy-A.rdy)*k,
+        decor: k<0.5 ? A.decor : B.decor
+      };
+    }
+    const ease = k => k<0.5 ? 4*k*k*k : 1-Math.pow(-2*k+2,3)/2;
+
+    function headSwing(){
+      if(!isShakeMood() || nonoT===null) return 0;
+      const t = frame - nonoT;
+      return 3.6 * Math.exp(-t/38) * Math.min(1, t/5) * Math.sin(t*0.30);
+    }
+    function isShakeMood(){ return moodName==='nono' || moodName==='nonoBlink'; }
+
+    function headNod(){
+      if(moodName!=='nod' || nodT===null) return 0;
+      const t = frame - nodT;
+      if(t > 30) return 0;
+      const k = (t % 15)/15;
+      return 3.4 * Math.sin(k*Math.PI) * (t < 15 ? 1 : 0.72);
+    }
+
+    function liveMood(){ return lerpMOOD(curMood,tgtMood,ease(Math.min(1,moodT))); }
+
+    function thinkSwapK(){
+      if(!state.swapThink || moodName!=='think') return null;
+      if(swFix!==null) return swFix;
+      if(thinkEnter===null) return null;
+      return (1-Math.cos((frame-thinkEnter)/14))/2;
+    }
+
+    function setMood(name){
+      if(!MOODS[name]) return;
+      curMood = liveMood();
+      const k = thinkSwapK();
+      if(k!==null){
+        const s = lerpMOOD(THINK_A, THINK_B, k);
+        curMood.L=s.L; curMood.R=s.R;
+        curMood.lx=s.lx; curMood.rx=s.rx; curMood.ldy=s.ldy; curMood.rdy=s.rdy;
+        curMood.dx=s.dx; curMood.dy=s.dy;
+      }
+      tgtMood = cloneMOOD(MOODS[name]);
+      moodT = 0;
+      moodName = name;
+      thinkEnter = null;
+      peekEnter = null;
+      qEnter = null;
+      jbEnter = null;
+      exEnter = null;
+      if(name!=='normal') startleT = null;
+      if(name!=='normal') nonoT = null;
+      if(name!=='normal') nodT = null;
+      if(name==='nono' || name==='nonoBlink'){ setGaze(0,0); neckPan = 0; }
+      exSpring = 0;
+    }
+
+    // gaze target: unit vector, centre is [0,0]; direction smooths on its own timeline
+    function setGaze(vx,vy){
+      curDir = [curDir[0]+(tgtDir[0]-curDir[0])*ease(Math.min(1,dirT)),
+                curDir[1]+(tgtDir[1]-curDir[1])*ease(Math.min(1,dirT))];
+      tgtDir = [vx,vy];
+      dirT = 0;
+    }
+
+    // ---- colour cache ----
+    const _colCache = new Map();
+    function clearColCache(){ _colCache.clear(); }
+    function col(a){
+      const q = Math.round(a*32)/32;
+      let s = _colCache.get(q);
+      if(s!==undefined) return s;
+      const c=THEME.eye, l=state.lum/100;
+      s = `hsla(${c.h.toFixed(1)},${c.s.toFixed(0)}%,${Math.min(96,c.l*l)}%,${q})`;
+      if(_colCache.size>256) _colCache.clear();
+      _colCache.set(q,s);
+      return s;
+    }
+
+    function drawEye(g,shape,cx,dx,dy,bright,rainbow,kw){
+      if(kw===undefined) kw = 1;
+      const cw = Math.max(1, Math.ceil(P*kw));
+      let lo=99, hi=-1, minTop=99;
+      for(let i=0;i<COLS;i++){ if(shape.top[i]<=shape.bot[i]){ if(i<lo)lo=i; if(i>hi)hi=i; if(shape.top[i]<minTop)minTop=shape.top[i]; } }
+      if(hi<0) return;
+      const mT = Math.round(minTop+dy+EYE_CY);
+
+      for(let i=lo;i<=hi;i++){
+        const t=shape.top[i], b=shape.bot[i];
+        if(t>b) continue;
+        const edgeK = (i===lo||i===hi) ? 0.58 : 1;
+        // multiply the grid number by P first, then round: the quantum is one screen pixel, the block stays 14px
+        const x  = Math.round((cx+(i-6)*kw+dx)*P);
+        const yT = Math.round((t+dy+EYE_CY)*P);
+        const yB = Math.round((b+dy+EYE_CY)*P) + P;
+        if(yB<=yT) continue;
+
+        const t0 = Math.round(t+dy+EYE_CY), b0 = Math.round(b+dy+EYE_CY);
+
+        g.fillStyle = EYE_BASE;
+        g.fillRect(x, yT, cw, yB-yT);
+
+        let y = yT, row = t0;
+        if((b0-t0)>4 && t0 <= mT+1){
+          g.fillStyle = `hsla(${THEME.glow.h},${THEME.glow.s}%,${Math.min(97,THEME.glow.l*bright)}%,0.97)`;
+          g.fillRect(x, yT, cw, P);
+          y = yT + P; row = t0 + 1;
+        }
+        if(y>=yB) continue;
+
+        if(rainbow){
+          for(let yy=y; yy<yB; yy+=P){
+            g.fillStyle = `hsla(${(frame*4 + (cx-6+i)*22 + row*9 + 600) % 360},100%,${Math.min(74,62*bright)}%,1)`;
+            g.fillRect(x, yy, cw, Math.min(P, yB-yy));
+            row++;
+          }
+        } else {
+          g.fillStyle = col(bright*edgeK);
+          g.fillRect(x, y, cw, yB-y);
+        }
+      }
+    }
+
+    function drawDeadX(g, cx, swayX, swayY){
+      const W_ = 6, H_ = 11;
+      const x0 = cx - W_/2 + swayX;
+      const y0 = EYE_CY - H_/2 + swayY;
+
+      g.fillStyle = EYE_BASE;
+      g.fillRect(Math.round((x0-1.2)*P), Math.round((y0-1.6)*P),
+                 Math.round(P*(W_+2.4)), Math.round(P*(H_+3.2)));
+
+      g.fillStyle = rgba_(THEME.dead, 1);
+      for(let r=0; r<H_; r++){
+        const u = r/(H_-1);
+        const xa = x0 + W_*u;
+        const xb = x0 + W_*(1-u);
+        const yy = Math.round((y0+r)*P);
+        g.fillRect(Math.round((xa-0.5)*P), yy, P*2, P);
+        g.fillRect(Math.round((xb-0.5)*P), yy, P*2, P);
+      }
+    }
+
+    // ---- heart particles ----
+    const HEART7 = [
+      ".##.##.",
+      "#######",
+      "#######",
+      "#######",
+      ".#####.",
+      "..###..",
+      "...#..."
+    ];
+    const HEART_COL = THEME.heart;
+    const MAXP = 12;
+    let parts = [], heartNext = 0;
+    let heartFade = 1;
+    let heartOn = false;
+
+    function hexA(hex,a){
+      const n = parseInt(hex.slice(1),16);
+      return `rgba(${n>>16&255},${n>>8&255},${n&255},${a})`;
+    }
+    function spawnHeart(birth){
+      const r = Math.random();
+      let y0;
+      if(r < 0.60)      y0 = 32 + Math.random()*3;
+      else if(r < 0.86) y0 = 18 + Math.random()*14;
+      else              y0 = 6  + Math.random()*12;
+      const vy   = -(0.30 + Math.random()*0.16);
+      const life = Math.round((y0-2)/Math.abs(vy) * 1.18);
+      parts.push({
+        birth: birth,
+        x0: 2 + Math.random()*34,
+        y0: y0,
+        vy: vy,
+        amp: 0.10 + Math.random()*0.16,
+        ph:  Math.random()*Math.PI*2,
+        fr:  0.07 + Math.random()*0.06,
+        unit: Math.round((Math.random()<0.55 ? 2 : 3) * S),
+        col: HEART_COL[Math.random()<0.06 ? 5 : Math.floor(Math.random()*5)],
+        life: life
+      });
+    }
+    for(let i=0;i<7;i++) spawnHeart(-Math.random()*60);
+
+    function heartAlpha(p){
+      const age = frame - p.birth;
+      if(age < 0) return 0;
+      const t = age / p.life;
+      if(t < 0 || t >= 1) return 0;
+      let a = t<0.16 ? t/0.16 : (t>0.58 ? 1-(t-0.58)/0.42 : 1);
+      const y = p.y0 + p.vy*age;
+      if(y < 6) a *= Math.max(0, (y-1)/5);
+      return a;
+    }
+    function updateHearts(spawn){
+      if(spawn){
+        if(heartNext<=0 && parts.length<MAXP){
+          spawnHeart(frame);
+          heartNext = 15 + Math.random()*16;
+        }
+        heartNext--;
+        for(let i=parts.length-1;i>=0;i--){
+          if(frame - parts[i].birth > parts[i].life) parts.splice(i,1);
+        }
+      }
+    }
+    function drawHearts(g, fade){
+      if(fade<=0.01) return;
+      for(const p of parts){
+        const age = frame - p.birth;
+        if(age < 0) continue;
+        const ae = p.exitAge!==undefined ? p.exitAge + (age - p.exitAge)*0.20 : age;
+        const y = p.y0 + p.vy*ae;
+        if(y < -4 || y > 34) continue;
+        const x = p.x0 + Math.sin(ae*p.fr + p.ph) * p.amp * 4;
+        let a = p.exitA !== undefined ? p.exitA : heartAlpha(p);
+        a *= fade;
+        if(a < 0.02) continue;
+        const px = Math.round(x*P), py = Math.round(y*P);
+        if(px < -4*P || px > W+4*P) continue;
+        g.fillStyle = hexA(p.col, Math.min(1,a)*0.95);
+        const u = p.unit;
+        for(let r=0;r<7;r++){
+          for(let q=0;q<7;q++){
+            if(HEART7[r][q]==='#') g.fillRect(px+q*u, py+r*u, u, u);
+          }
+        }
+      }
+    }
+
+    // ---- Zzz ----
+    const Z5 = ["#####","...#.","..#..",".#...","#####"];
+    function drawBits(g, bits, gx, gy, unit, colorStr){
+      g.fillStyle = colorStr;
+      const ox = Math.round(gx*P), oy = Math.round(gy*P);
+      for(let r=0;r<bits.length;r++){
+        for(let q=0;q<bits[r].length;q++){
+          if(bits[r][q]==='#') g.fillRect(ox + q*unit, oy + r*unit, unit, unit);
+        }
+      }
+    }
+    function drawZzz(g,ddx,ddy,sh){
+      const T = 270;
+      const cyc = (frame % T)/T;
+      const rise = cyc * 1.0;
+      const fx = Math.max(-3.0, Math.min(3.0, ddx*0.70 + (sh.dx||0)*0.35));
+      const fy = Math.max(-1.8, Math.min(1.8, ddy*0.42 + (sh.dy||0)*0.35));
+      let fade = 1;
+      if(cyc > 0.76) fade = Math.max(0, 1-(cyc-0.76)/0.24);
+      const list = [
+        {x:29.6, y:10.0, t0:0.03, t1:0.13, u:3.2*S},
+        {x:32.6, y: 6.6, t0:0.19, t1:0.29, u:2.7*S},
+        {x:35.2, y: 3.7, t0:0.34, t1:0.44, u:2.3*S}
+      ];
+      for(let i=0;i<list.length;i++){
+        const z = list[i];
+        let a = cyc < z.t0 ? 0 : (cyc < z.t1 ? (cyc-z.t0)/(z.t1-z.t0) : 1);
+        a *= fade;
+        if(a <= 0.02) continue;
+        const gx = z.x + fx + Math.sin(cyc*7 + i)*0.22;
+        const gy = z.y - rise + fy;
+        if(gy < 0) continue;
+        drawBits(g, Z5, gx, gy, z.u, `hsla(${THEME.icon.h},${THEME.icon.s}%,78%,${a})`);
+      }
+    }
+
+    // ---- question mark ----
+    const Q = (()=>{
+      const cx=34.10, cy=4.60, r=1.70;
+      const A0=178, A1=392, NA=26;
+      const pts=[];
+      for(let i=0;i<=NA;i++){
+        const u=i/NA, a=(A0+(A1-A0)*u)*Math.PI/180;
+        pts.push([cx+Math.cos(a)*r, cy+Math.sin(a)*r]);
+      }
+      const ex=cx+Math.cos(A1*Math.PI/180)*r, ey=cy+Math.sin(A1*Math.PI/180)*r;
+      const tx=34.70, ty=7.45, NB=7;
+      for(let i=1;i<=NB;i++){
+        const u=i/NB;
+        pts.push([ex+(tx-ex)*u, ey+(ty-ey)*u]);
+      }
+      return { pts, dot:[34.70, 9.05], ax:34.10, ay:8.75 };
+    })();
+    function drawQ(g,kx,ky,ox,oy,alpha){
+      if(alpha<=0.02 || kx<=0.03 || ky<=0.03) return;
+      const w=Math.max(1,Math.round(P*kx)), h=Math.max(1,Math.round(P*ky));
+      const ax=Q.ax, ay=Q.ay, pts=Q.pts;
+      g.fillStyle=`hsla(${THEME.icon.h},${THEME.icon.s}%,74%,${Math.min(1,alpha)})`;
+      for(let i=0;i<pts.length;i++){
+        const p=pts[i];
+        const X=ax+(p[0]-ax)*kx+ox, Y=ay+(p[1]-ay)*ky+oy;
+        g.fillRect(Math.round(X*P)-(w>>1), Math.round(Y*P)-(h>>1), w, h);
+      }
+      const d=Q.dot;
+      g.fillStyle=`hsla(${THEME.icon.h},${THEME.icon.s}%,93%,${Math.min(1,alpha)})`;
+      g.fillRect(Math.round((ax+(d[0]-ax)*kx+ox)*P)-(w>>1),
+                 Math.round((ay+(d[1]-ay)*ky+oy)*P)-(h>>1), w, h);
+    }
+
+    // ---- exclamation mark + burst ----
+    const EX = (()=>{
+      const ax=34.15, ay=9.80;
+      const rows=[], N=7, y0=2.50, y1=7.05;
+      for(let i=0;i<N;i++){
+        rows.push({
+          a: y0+(y1-y0)*i/N,
+          b: y0+(y1-y0)*(i+1)/N,
+          hw: 1.00 - 0.50*i/(N-1)
+        });
+      }
+      return { rows, dot:[ax,8.55], dotR:0.62, ax, ay };
+    })();
+    function drawExcl(g,kx,ky,ox,oy,alpha){
+      if(alpha<=0.02 || kx<=0.03 || ky<=0.03) return;
+      const ax=EX.ax, ay=EX.ay;
+      g.fillStyle=rgba_(THEME.exclaim, Math.min(1,alpha));
+      for(const r of EX.rows){
+        const X0=ax-r.hw*kx+ox, X1=ax+r.hw*kx+ox;
+        const Y0=ay+(r.a-ay)*ky+oy, Y1=ay+(r.b-ay)*ky+oy;
+        g.fillRect(Math.round(X0*P), Math.round(Y0*P),
+                   Math.max(1,Math.round((X1-X0)*P)),
+                   Math.max(1,Math.round((Y1-Y0)*P)+1));
+      }
+      const d=EX.dot, r=EX.dotR;
+      const X=ax+(d[0]-ax)*kx+ox, Y=ay+(d[1]-ay)*ky+oy;
+      const rw=Math.max(2, Math.round(P*kx*r*2));
+      g.fillRect(Math.round(X*P)-(rw>>1), Math.round(Y*P)-(rw>>1), rw, rw);
+    }
+    function drawBurst(g,cx,cy,k,alpha){
+      if(k<=0.02 || alpha<=0.02) return;
+      g.fillStyle=rgba_(THEME.burst, Math.min(1,alpha)*0.9);
+      const N=10, sw=Math.max(1,Math.round(P*0.55));
+      for(let i=0;i<N;i++){
+        const a=i/N*Math.PI*2-0.4;
+        const r0=2.6+0.6*k, r1=r0+(1.0+(i%2?1.5:0.4))*k;
+        for(let s=0;s<=4;s++){
+          const r=r0+(r1-r0)*s/4;
+          const X=cx+Math.cos(a)*r, Y=cy+Math.sin(a)*r*0.85;
+          g.fillRect(Math.round(X*P), Math.round(Y*P), sw, sw);
+        }
+      }
+    }
+
+    const Q_CYC=[152,206,168,232,188], Q_TOTAL=946;
+    function qPhase(t){
+      let u=((t%Q_TOTAL)+Q_TOTAL)%Q_TOTAL, i=0;
+      while(u>=Q_CYC[i]){ u-=Q_CYC[i]; i++; }
+      return {t:u, period:Q_CYC[i]};
+    }
+    function qSpring(t, period){
+      const WN=19/60, ZETA=0.50;
+      const WD=WN*Math.sqrt(1-ZETA*ZETA), DZ=ZETA*WN;
+      const k = 1 - Math.exp(-DZ*t)*(Math.cos(WD*t)+(DZ/WD)*Math.sin(WD*t));
+      const j = (k-1)*0.22;
+      let kx=k*(1-j), ky=k*(1+j);
+      let a=1, y=0, wob=0;
+      if(t>18){
+        const u=t-18;
+        wob = 0.42*Math.exp(-u/9)*Math.sin(u*0.58);
+      }
+      const outStart=period-15;
+      if(t>=outStart){
+        const u=Math.min(1,(t-outStart)/15);
+        const s=1-0.78*Math.pow(u,1.25);
+        kx*=s; ky*=s;
+        a=1-Math.pow(u,1.15);
+        y=-1.15*u;
+        wob*=1-u*0.6;
+      }
+      return {kx,ky,a,y,wob};
+    }
+
+    // ---- think waiting dots ----
+    function drawDots(g,ox,oy,alpha){
+      if(alpha<=0.02) return;
+      const baseX=30.40, baseY=5.45, gap=3.05;
+      for(let k=0;k<3;k++){
+        const ph=frame*0.104 - k*2.094;
+        const s=Math.max(0,Math.sin(ph));
+        const e=s*s*(3-2*s);
+        const x=baseX+k*gap+ox;
+        const y=baseY-e*1.25+oy;
+        const sz=1.02+0.72*e;
+        const a=alpha*(0.52+0.48*e);
+        g.fillStyle=`hsla(${THEME.icon.h},${THEME.icon.s}%,${64+28*e}%,${Math.min(1,a)})`;
+        g.fillRect(Math.round((x-sz/2)*P), Math.round((y-sz/2)*P), Math.round(sz*P), Math.round(sz*P));
+      }
+    }
+
+    // shut over 7 frames, tiny hold for 3, open over 14
+    function blinkCurve(p){
+      if(p < 0.30) return ease(p/0.30);
+      if(p < 0.42) return 1;
+      return 1 - ease((p-0.42)/0.58);
+    }
+    // top edge covers downward, bottom edge lifts late; closing point fixed on the eye midline
+    function blinkShape(shape,amt){
+      if(amt<=0.002) return shape;
+      let c=0,n=0;
+      for(let i=0;i<COLS;i++){
+        if(shape.top[i]<=shape.bot[i]){ c+=(shape.top[i]+shape.bot[i])/2; n++; }
+      }
+      if(!n) return shape;
+      const cy=c/n;
+      const aT = Math.min(1,amt*1.06);
+      const aB = Math.min(1,Math.pow(amt,2.6));
+      const top=[], bot=[];
+      for(let i=0;i<COLS;i++){
+        if(shape.top[i] > shape.bot[i]){ top.push(shape.top[i]); bot.push(shape.bot[i]); continue; }
+        top.push(shape.top[i]+(cy-shape.top[i])*aT);
+        bot.push(shape.bot[i]+(cy-shape.bot[i])*aB);
+      }
+      return {top,bot};
+    }
+
+    let frame = 0;
+    const STEP_MS = 1000/60;
+    let _lastTs = 0, _accMs = 0;
+
+    function render(ts){
+      if(ts === undefined) ts = performance.now();
+
+      let steps = 1;
+      if(!_lastTs) _lastTs = ts;
+      let dt = ts - _lastTs; _lastTs = ts;
+      if(dt > 120) dt = 120;
+      _accMs += dt;
+      if(_accMs < STEP_MS - 1){
+        requestAnimationFrame(render); return;
+      }
+      steps = Math.min(2, Math.max(1, Math.floor(_accMs/STEP_MS)));
+      _accMs -= steps*STEP_MS;
+
+      if(state.after){ ctx.fillStyle='rgba(0,6,3,0.34)'; }
+      else { ctx.fillStyle='#000a04'; }
+      ctx.fillRect(0,0,W,H);
+
+      const dtMs = steps*STEP_MS;
+      if(moodT<1) moodT = Math.min(1, moodT + dtMs/dur);
+      if(dirT<1)  dirT  = Math.min(1,  dirT  + dtMs/dur);
+
+      // one-shot moods return to normal on their own timer
+      if(moodName==='startle'){
+        if(startleT===null) startleT = frame;
+        else if(frame - startleT >= 40) setMood('normal');
+      } else if(moodName!=='normal'){
+        startleT = null;
+      } else if(startleT!==null && frame - startleT > 70){
+        startleT = null;
+      }
+      if(isShakeMood()){
+        if(nonoT===null) nonoT = frame;
+        else if(frame - nonoT >= 62) setMood('normal');
+      } else if(moodName!=='normal'){
+        nonoT = null;
+      } else if(nonoT!==null && frame - nonoT > 90){
+        nonoT = null;
+      }
+      if(moodName==='nod'){
+        if(nodT===null) nodT = frame;
+        else if(frame - nodT >= 32) setMood('normal');
+      } else if(moodName!=='normal'){
+        nodT = null;
+      } else if(nodT!==null && frame - nodT > 80){
+        nodT = null;
+      }
+
+      let sh = liveMood();
+
+      if(state.swapThink && moodName==='think'){
+        if(thinkEnter===null && moodT>=1) thinkEnter = frame;
+        const k = thinkSwapK();
+        if(k!==null){
+          sh = lerpMOOD(THINK_A, THINK_B, k);
+          sh.decor = 'swap';
+        }
+      }
+
+      tgtAmp = dirAmp();
+      curAmp += (tgtAmp - curAmp) * (1 - Math.pow(0.84, steps));
+
+      const ux = curDir[0]+(tgtDir[0]-curDir[0])*ease(Math.min(1,dirT));
+      const uy = curDir[1]+(tgtDir[1]-curDir[1])*ease(Math.min(1,dirT));
+      const ddx = ux*curAmp, ddy = uy*curAmp;
+
+      let peekTgt = 0;
+      if(moodName==='peek'){
+        if(peekEnter===null) peekEnter = frame;
+        const pt = ((frame - peekEnter) % 380)/380;
+        if(pt<0.16)        peekTgt = 3.0*ease(pt/0.16);
+        else if(pt<0.21)   peekTgt = 3.0 - (pt-0.16)/0.05*0.7;
+        else if(pt<0.27)   peekTgt = 2.3 + (pt-0.21)/0.06*0.7;
+        else if(pt<0.46)   peekTgt = 3.0;
+        else if(pt<0.56)   peekTgt = 3.0*(1-(pt-0.46)/0.10);
+        else if(pt<0.64)   peekTgt = -2.2*ease((pt-0.56)/0.08);
+        else if(pt<0.84)   peekTgt = -2.2;
+        else               peekTgt = -2.2*(1-(pt-0.84)/0.16);
+      }
+      peekOff += (peekTgt - peekOff) * (1 - Math.pow(0.80, steps));
+      const baseEx = ddx + peekOff;
+      const neckOff = neckEyeOffset(baseEx);
+      const swingX = headSwing();
+
+      shakeMix += ((isShakeMood()?1:0) - shakeMix) * (1 - Math.pow(0.45, steps));
+      const ex = (baseEx + neckOff) * (1 - shakeMix) + swingX;
+
+      const eyesShut = (moodName==='blink' || moodName==='sleep' || isShakeMood());
+      if(state.blinkOn && !eyesShut){
+        nextBlink -= steps;
+        if(nextBlink<=0 && blinkPhase<0){ blinkPhase=0; doubleBlink = Math.random()<0.20 ? 1 : 0; }
+        if(blinkPhase>=0){
+          blinkPhase += steps/24;
+          if(blinkPhase>=1){
+            blinkPhase=-1; blinkAmt=0;
+            if(doubleBlink>0){ doubleBlink--; nextBlink = 8; }
+            else nextBlink = 150+Math.floor(Math.random()*210);
+          } else blinkAmt = blinkCurve(blinkPhase);
+        }
+      } else {
+        blinkAmt=0; blinkPhase=-1;
+        if(eyesShut) nextBlink = 150+Math.floor(Math.random()*210);
+      }
+
+      const bright = 1;
+      const nodY = headNod();
+
+      let jx=0, jy=0;
+      if(sh.decor==='shake'){
+        jx = (Math.random()-0.5)*0.9;
+        jy = (Math.random()-0.5)*0.9;
+      }
+
+      let winkL=0, winkR=0, sqL=blinkAmt, sqR=blinkAmt;
+
+      if(sh.decor==='shy'){
+        sqL = sqR = Math.min(0.95, blinkAmt + Math.pow(Math.max(0,Math.sin(frame/72)),8)*0.20);
+      }
+      if(sh.decor==='smug'){
+        const m = Math.pow(Math.max(0,Math.sin(frame/45)),14)*0.42;
+        sqL = Math.min(0.95, blinkAmt + m);
+        sqR = Math.min(0.95, blinkAmt + m*1.15);
+      }
+      if(sh.decor==='confused'){
+        sh.ldy = Math.sin(frame/58)*0.85;
+        sh.rdy = Math.sin(frame/79+1.7)*0.85;
+      }
+      winkGoal = (moodName==='wink') ? 1 : 0;
+      winkHold += (winkGoal - winkHold) * (1 - Math.pow(0.88, steps));
+      if(winkHold > 0.004) winkL = winkHold;
+
+      const L = blinkShape(sh.L, Math.min(1, sqL+winkL));
+      const R = blinkShape(sh.R, Math.min(1, sqR+winkR));
+
+      // hearts sit at the bottom layer; the eyes cover them
+      const wantHearts = moodName==='love' && state.heart;
+      if(wantHearts){
+        heartOn = true;
+        heartFade = Math.min(1, heartFade + steps*0.060);
+        for(const p of parts){ p.exitA = undefined; p.exitAge = undefined; }
+        updateHearts(true);
+      } else if(heartOn && parts.length){
+        heartFade = Math.max(0, heartFade - steps*0.055);
+        for(const p of parts){
+          if(p.exitA===undefined){
+            const own = heartAlpha(p);
+            if(own > 0.01){ p.exitA = Math.max(own, 0.45); p.exitAge = frame - p.birth; }
+          }
+        }
+      }
+      if(heartOn && parts.length){
+        drawHearts(ctx, heartFade);
+        if(heartFade<=0){ parts.length = 0; heartOn = false; }
+      }
+
+      const rb = sh.decor==='rainbow' && moodT>0.35;
+
+      // startled jelly stretch
+      let jbY = 0, jbKW = 1;
+      if(startleT !== null){
+        const p = frame - startleT;
+        let inf;
+        if(p < 10){
+          const k=p/10, c1=1.3, c3=c1+1;
+          inf = 1 + c3*Math.pow(k-1,3) + c1*Math.pow(k-1,2);
+        } else if(p < 40){
+          inf = 1;
+        } else if(p < 50){
+          const k=(p-40)/10; inf = 1 - k*k*(3-2*k);
+        } else if(p < 57){
+          const k=(p-50)/7;  inf = -0.45 * k*k*(3-2*k);
+        } else if(p < 66){
+          const k=(p-57)/9;  inf = -0.45 * (1-k)*(1-k);
+        } else {
+          inf = 0;
+        }
+        const sy = 1 + 0.22*inf;
+        jbKW = 1 - 0.20*inf;
+        jbY  = -1.1*inf;
+        for(let i=0;i<COLS;i++){
+          L.top[i]*=sy; L.bot[i]*=sy;
+          R.top[i]*=sy; R.bot[i]*=sy;
+        }
+      } else {
+        jbEnter = null;
+      }
+
+      drawEye(ctx, L, EYE_CX.L+sh.lx, ex+sh.dx+jx, ddy+sh.dy+jy+jbY+nodY+(sh.ldy||0), bright, rb, jbKW);
+      drawEye(ctx, R, EYE_CX.R+sh.rx, ex+sh.dx+jx, ddy+sh.dy+jy+jbY+nodY+(sh.rdy||0), bright, rb, jbKW);
+
+      if(sh.decor==='dead'){
+        drawDeadX(ctx, EYE_CX.L+sh.lx, ex+sh.dx+jx, ddy+sh.dy+jy+(sh.ldy||0));
+        drawDeadX(ctx, EYE_CX.R+sh.rx, ex+sh.dx+jx, ddy+sh.dy+jy+(sh.rdy||0));
+      }
+
+      if(sh.decor==='jblob' && state.exclam){
+        if(exEnter===null) exEnter = frame;
+        const t = Math.max(0, frame - exEnter);
+        const out = moodName==='startle'
+          ? Math.min(1, Math.max(0, (34 - t) / 12))
+          : Math.max(0, 1-moodT*2.2);
+        if(out>0.01){
+          const WN=26/60, ZT=0.42;
+          const WD=WN*Math.sqrt(1-ZT*ZT), DZ=ZT*WN;
+          const k = 1 - Math.exp(-DZ*t)*(Math.cos(WD*t)+(DZ/WD)*Math.sin(WD*t));
+          const jj = (k-1)*0.30;
+          const kx = Math.max(0,k*(1-jj)), ky = Math.max(0,k*(1+jj));
+          const wob = t>12 ? 0.55*Math.exp(-(t-12)/9)*Math.sin((t-12)*0.95) : 0;
+          const bx = EX.ax, by = 5.2;
+          drawBurst(ctx, bx+wob, by, Math.max(0, 1-t/22), out);
+          drawExcl(ctx, kx, ky, wob + ex*0.18 + sh.dx*0.5, ddy*0.20 + sh.dy*0.4, out);
+        }
+      }
+
+      if(sh.decor==='tear'){
+        const cyc = (frame%96)/96;
+        for(let k=0;k<2;k++){
+          const ph = (cyc + k*0.5)%1;
+          if(ph>0.8) continue;
+          const y0 = EYE_CY + sh.dy + ddy + 6;
+          const y = y0 + ph*7;
+          const a = 0.92 - 0.55*(ph/0.8);
+          ctx.fillStyle = rgba_(THEME.tearHi, a);
+          for(const cx of [EYE_CX.L-0.5, EYE_CX.R-0.5]){
+            ctx.fillRect(Math.round((cx+ddx)*P), Math.round(y*P), P*2, P*3);
+          }
+        }
+      }
+
+      if(sh.decor==='shy'){
+        const by = EYE_CY + 7.2 + sh.dy + ddy;
+        ctx.fillStyle = rgba_(THEME.blush, 0.82);
+        for(const cx of [EYE_CX.L-3.8, EYE_CX.R+0.8]){
+          ctx.fillRect(Math.round((cx+ex)*P), Math.round(by*P), Math.round(P*3), Math.round(P*2));
+        }
+      }
+
+      if(sh.decor==='zzz' && state.zzz){
+        drawZzz(ctx, ddx, ddy, sh);
+      }
+
+      if(sh.decor==='sweat' && state.sweat){
+        const cyc = (frame%150)/150;
+        const bx = EYE_CX.R+5+ddx;
+        const by = EYE_CY-8+cyc*5+ddy;
+        const a  = cyc<0.75 ? 0.95 : 0.95*(1-(cyc-0.75)/0.25);
+        ctx.fillStyle = rgba_(THEME.tear, Math.max(0,a));
+        ctx.fillRect(Math.round(bx*P), Math.round(by*P), P, P);
+        ctx.fillRect(Math.round((bx-1)*P), Math.round((by+1)*P), P*3, P*2);
+      }
+
+      if(sh.decor==='confused' && state.qmark){
+        if(qEnter===null) qEnter = frame;
+        const qp = qPhase(frame - qEnter);
+        const st = qSpring(qp.t, qp.period);
+        const out= moodName==='confused' ? 1 : Math.max(0, 1-moodT*2.2);
+        if(st.a>0.01 && out>0){
+          const qx = ddx*0.46 + st.wob;
+          const qy = ddy*0.32 + st.y;
+          drawQ(ctx, st.kx, st.ky, qx, qy, st.a*out);
+        }
+      }
+
+      if(sh.decor==='swap' && state.dots){
+        const fin = Math.min(1, Math.max(0,(moodT-0.45)/0.35));
+        const out = moodName==='think' ? 1 : Math.max(0, 1-moodT*2.2);
+        if(fin>0 && out>0){
+          drawDots(ctx, ddx*0.60, ddy*0.50 + Math.sin(frame/53)*0.16, fin*out);
+        }
+      }
+
+      if(moodName==='glitch'){
+        const ph = (frame % 90)/90;
+        const burst = ph < 0.10 || (ph > 0.38 && ph < 0.46) || (ph > 0.74 && ph < 0.80);
+        if(burst){
+          const seed = Math.floor(frame/2);
+          glCtx.clearRect(0,0,W,H);
+          glCtx.drawImage(canvas,0,0);
+          ctx.fillStyle = '#000a04';
+          ctx.fillRect(0,0,W,H);
+          let y = 0, k = 0;
+          while(y < H){
+            const rh = Math.max(P, Math.round(P*(1 + 1.6*rnd(seed*7.3 + k))));
+            const d  = rnd(seed*3.1 + k*1.7)*2 - 1;
+            const dx = Math.round(d*d*d*P*1.8);
+            if(rnd(seed*5.7 + k) > 0.12) ctx.drawImage(glCanvas, 0,y,W,rh, dx,y,W,rh);
+            y += rh; k++;
+          }
+          for(let i=0;i<3;i++){
+            const ly = Math.round(rnd(seed*11 + i*3.7)*H);
+            ctx.fillStyle = 'rgba(230,255,240,0.55)';
+            ctx.fillRect(0, ly, W, Math.max(1, Math.round(rnd(seed*13 + i)*3)));
+          }
+        }
+      }
+
+      frame += steps;
+      requestAnimationFrame(render);
+    }
+
+    // pointer gaze: unit vector toward the pointer; near centre the eyes return to centre
+    if(followMouse){
+      const box = canvas.parentElement;
+      box.addEventListener('pointermove', e=>{
+        const r = canvas.getBoundingClientRect();
+        const cx = r.left + r.width/2, cy = r.top + r.height/2;
+        let dx = (e.clientX - cx)/(r.width/2);
+        let dy = (e.clientY - cy)/(r.height/2);
+        const d = Math.hypot(dx, dy);
+        if(d < 0.14){ setGaze(0,0); }
+        else { dx /= d; dy /= d; setGaze(dx, dy); }
+      });
+      box.addEventListener('pointerleave', ()=> setGaze(0,0));
+    }
+
+    render();
+    return { setMood, setGaze };
+  }
+
+  const hero = makeEngine(document.getElementById('heroCanvas'), { followMouse:true });
+  const gallery = makeEngine(document.getElementById('galleryCanvas'), { followMouse:false });
+
+  const moodLabel = document.getElementById('moodName');
+  document.querySelectorAll('[data-m]').forEach(btn=>{
+    btn.addEventListener('click', ()=>{
+      const name = btn.dataset.m;
+      gallery.setMood(name);
+      document.querySelectorAll('[data-m]').forEach(b=>b.classList.toggle('on', b===btn));
+      if(moodLabel) moodLabel.textContent = name;
+    });
+  });
+
+  // scroll reveal, once per element
+  const io = new IntersectionObserver((entries)=>{
+    entries.forEach(entry=>{
+      if(entry.isIntersecting){
+        entry.target.classList.add('in');
+        io.unobserve(entry.target);
+      }
+    });
+  }, { threshold:0.15, rootMargin:'0px 0px -10% 0px' });
+  document.querySelectorAll('.reveal').forEach(el=>io.observe(el));
+})();
+</script>
+</body>
+</html>
